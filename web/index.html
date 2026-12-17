@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Liver MRI segmentation with few labels: in-browser demo</title>
+<meta name="description" content="Liver segmentation on abdominal MRI, running entirely in your browser with ONNX Runtime Web. Research demo, not a medical device.">
+<style>
+  :root {
+    --bg: #0f1419; --panel: #171d24; --line: #2a333d; --text: #e6e9ec; --muted: #98a2ad;
+    --teal: #2ec4b6; --amber: #f4a261;
+    --err-bg: #3a1b1b; --err: #ffb4ab; --warn-bg: #3a2c12; --warn: #ffd08a; --ok-bg: #12301f; --ok: #9fe0b5;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  a { color: var(--teal); }
+  header, main, footer { max-width: 1180px; margin: 0 auto; padding: 0 20px; }
+  header { padding-top: 28px; }
+  h1 { font-size: 26px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  .lede { color: var(--muted); margin: 0 0 14px; max-width: 860px; }
+  .notice { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 22px; }
+  .pill { border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; font-size: 13px; color: var(--muted); }
+  .pill.warn { border-color: #6b4a1a; color: var(--warn); }
+  main { display: grid; grid-template-columns: 300px 1fr; gap: 24px; align-items: start; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  h2 { font-size: 14px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+  #drop { border: 1.5px dashed var(--line); border-radius: 8px; padding: 18px 12px; text-align: center; color: var(--muted); font-size: 14px; }
+  #drop.over { border-color: var(--teal); color: var(--text); }
+  #drop label { display: inline-block; margin-top: 8px; background: var(--teal); color: #062521; font-weight: 600; padding: 7px 14px; border-radius: 6px; cursor: pointer; }
+  #drop input { display: none; }
+  #examples { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 16px; }
+  .example { all: unset; cursor: pointer; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #0b0f13; }
+  .example:hover, .example:focus-visible { border-color: var(--teal); }
+  .example img { display: block; width: 100%; aspect-ratio: 320 / 260; object-fit: cover; }
+  .example span { display: block; padding: 6px 8px; font-size: 12px; color: var(--muted); line-height: 1.3; }
+  #status { margin: 0 0 12px; color: var(--muted); font-size: 14px; min-height: 21px; }
+  #status.busy::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%; border: 2px solid var(--teal); border-right-color: transparent; animation: spin 0.8s linear infinite; vertical-align: -1px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .flag { padding: 8px 12px; border-radius: 6px; margin: 0 0 8px; font-size: 14px; }
+  .flag.error { background: var(--err-bg); color: var(--err); }
+  .flag.warning { background: var(--warn-bg); color: var(--warn); }
+  .flag.ok { background: var(--ok-bg); color: var(--ok); }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 6px; }
+  figure { margin: 0; }
+  figure canvas { width: 100%; height: auto; display: block; border-radius: 6px; background: #000; }
+  figure.empty canvas { visibility: hidden; aspect-ratio: 320 / 260; }
+  figure.empty { background: #0b0f13; border-radius: 6px; }
+  figcaption { font-size: 13px; color: var(--muted); margin-top: 5px; }
+  figcaption b { color: var(--text); font-weight: 600; }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: 0; }
+  #stats { margin-top: 14px; font-size: 14px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .about { margin-top: 24px; }
+  .about p { color: var(--muted); font-size: 14px; margin: 0 0 8px; }
+  table { border-collapse: collapse; font-size: 14px; margin: 6px 0 10px; }
+  td, th { border-bottom: 1px solid var(--line); padding: 5px 14px 5px 0; text-align: left; }
+  th { color: var(--muted); font-weight: 600; }
+  footer { color: var(--muted); font-size: 13px; padding-top: 28px; padding-bottom: 40px; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.min.js"></script>
+</head>
+<body>
+<header>
+  <h1>Liver segmentation on MRI with very few labels</h1>
+  <p class="lede">A 2D U-Net trained mostly on <b>CT</b>, plus only <b>30 labelled MRI patients</b> and diffusion-generated
+    synthetic MRI. On 34 MRI patients from hospitals it never saw (AMOS22) it reaches <b>0.913 Dice</b>, against
+    0.827 for the same network trained without synthetic MRI and GIN augmentation.</p>
+  <div class="notice">
+    <span class="pill warn">⚠️ Research demo. Not a medical device; not for diagnosis or treatment.</span>
+    <span class="pill">🔒 Runs in your browser: images are never uploaded</span>
+  </div>
+</header>
+
+<main>
+  <section class="panel" aria-label="Input">
+    <h2>Input</h2>
+    <div id="drop">Drop an <b>axial T2 MRI slice</b> here (PNG or JPG, liver on the image's left)<br>
+      <label>Choose an image<input id="file" type="file" accept="image/png,image/jpeg,image/bmp,image/webp"></label></div>
+    <h2 style="margin-top:18px">AMOS examples (unseen hospitals)</h2>
+    <div id="examples"></div>
+  </section>
+
+  <section aria-label="Results">
+    <p id="status" role="status"></p>
+    <div id="results" hidden>
+      <div id="flags" aria-live="polite"></div>
+      <div class="grid">
+        <figure class="empty"><canvas id="c-ours"></canvas><figcaption><span class="sw" style="background:var(--teal)"></span><b>Ours:</b> predicted liver</figcaption></figure>
+        <figure class="empty"><canvas id="c-base"></canvas><figcaption><span class="sw" style="background:var(--amber)"></span><b>Baseline:</b> no synthetic MRI, no GIN</figcaption></figure>
+        <figure class="empty"><canvas id="c-conf"></canvas><figcaption><b>Confidence:</b> yellow = sure it is liver; blue line = uncertain band 0.2–0.8</figcaption></figure>
+        <figure class="empty"><canvas id="c-unc"></canvas><figcaption><b>Uncertainty (TTA):</b> how much the prediction changes under small intensity and scale perturbations</figcaption></figure>
+      </div>
+      <div id="stats"></div>
+    </div>
+
+    <div class="about panel">
+      <h2>How it works</h2>
+      <p>Each training batch mixed real CT with random-convolution (GIN) intensity augmentation, real MRI from the few
+        labelled patients, and synthetic MRI drawn by a diffusion model from CT liver masks and edge maps, so every
+        synthetic slice has an exact label. Here, the same network runs as an ONNX model in your browser
+        (<a href="https://onnxruntime.ai/" target="_blank" rel="noopener">ONNX Runtime Web</a>), with the same
+        preprocessing, the 8-pass test-time augmentation and the quality checks of the Python package.</p>
+      <table>
+        <tr><th>Per-patient Dice, AMOS (34 patients)</th><th>This model</th><th>Baseline</th></tr>
+        <tr><td>Dice (95 % CI)</td><td><b>0.913</b> (0.898–0.926)</td><td>0.827 (0.768–0.875)</td></tr>
+        <tr><td>HD95 (px at 128 × 128)</td><td><b>8.5</b></td><td>16.1</td></tr>
+      </table>
+      <p>The full project (3D NIfTI / DICOM volumes with liver volume in mL, a FastAPI service, ONNX/INT8 serving,
+        the benchmark and the model card) is on
+        <a href="https://github.com/mRqube/liver-mri-segmentation" target="_blank" rel="noopener">GitHub</a>.
+        The model expects axial T2-weighted slices at liver level; CT, T1 and other sequences are out of scope, and the
+        checks cannot always tell them apart. Two of the six examples are deliberate failure cases.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  Md Rageb Rownok · Daffodil International University · Code MIT · Model weights CC BY-NC-SA 4.0 (non-commercial) ·
+  Example images AMOS22 (Ji et al., NeurIPS 2022), CC BY 4.0 ·
+  <a href="https://github.com/mRqube/liver-mri-segmentation/blob/main/MODEL_CARD.md" target="_blank" rel="noopener">Model card</a>
+</footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{
+  "name": "liverseg-web-check",
+  "private": true,
+  "type": "module",
+  "description": "Checks the browser port against the Python package",
+  "scripts": { "check": "node check.mjs /tmp/webref" },
+  "devDependencies": { "onnxruntime-web": "1.31.1", "pngjs": "7.0.0" }
+}
