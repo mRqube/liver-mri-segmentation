@@ -1,6 +1,7 @@
 """3D pipeline: orientation handling, DICOM stacking, post-processing and volumetry."""
 
 import io
+import os
 import zipfile
 
 import nibabel as nib
@@ -10,6 +11,7 @@ from nibabel.orientations import apply_orientation, axcodes2ornt, inv_ornt_aff, 
 
 from liverseg.inference import load_model, predict
 from liverseg.volume import (
+    Volume,
     from_display,
     load_volume,
     mask_volume_ml,
@@ -173,3 +175,29 @@ def test_segment_synthetic_volume(net, tmp_path):
     assert out.shape == data.shape
     np.testing.assert_allclose(out.affine, affine)
     assert set(np.unique(np.asanyarray(out.dataobj))) <= {0, 1}
+
+
+def _pseudo_volume(flip=False):
+    """Two real AMOS slices of the same size stacked into a tiny volume (enough for the 3D code paths)."""
+    from liverseg.inference import load_image
+
+    ex = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "examples")
+    sl = [load_image(os.path.join(ex, f"{n}.png")) for n in ("amos_0591_s044", "amos_0547_s048")]
+    d = np.stack(sl).astype(np.float32)
+    if flip:
+        d = np.ascontiguousarray(d[:, :, ::-1])
+    return Volume(display=d, affine=np.diag([-1.0, -1.0, 3.0, 1.0]), shape=d.shape[::-1], spacing=(3.0, 1.0, 1.0))
+
+
+def test_orientation_check_detects_flip(net):
+    ok = segment_volume(net, _pseudo_volume())
+    flipped = segment_volume(net, _pseudo_volume(flip=True))
+    assert ok.mirror_ratio < 1.0 and not ok.possibly_flipped
+    assert flipped.possibly_flipped
+
+
+def test_volume_uncertainty(net):
+    res = segment_volume(net, _pseudo_volume(), uncertainty=True)
+    assert res.var is not None and res.var.shape == res.prob.shape and res.var.min() >= 0
+    assert set(res.slice_flags) <= set(res.slices_with_liver)
+    assert segment_volume(net, _pseudo_volume(), check_orientation=False).mirror_ratio != 0  # nan when skipped

@@ -30,6 +30,7 @@ from .inference import preprocess
 from .model import UNet
 
 RAS = axcodes2ornt("RAS")
+FLIP_RATIO = 1.2  # mirrored volume gives >= 20 % more liver than the volume as given -> probably flipped
 MAX_ZIP_BYTES = 1024**3  # refuse DICOM zips that unpack to more than 1 GiB
 MAX_ZIP_FILES = 5000
 
@@ -57,6 +58,13 @@ class VolumeResult:
     raw_mask: np.ndarray  # bool (Z, H, W) thresholded at 0.5, before post-processing
     volume_ml: float
     slices_with_liver: list[int] = field(default_factory=list)
+    mirror_ratio: float = float("nan")  # liver found in the left-right mirrored volume / liver found as given
+    var: np.ndarray | None = None  # float32 (Z, H, W) TTA variance, if uncertainty was requested
+    slice_flags: dict[int, list] = field(default_factory=dict)  # slice index -> list of quality Flags
+
+    @property
+    def possibly_flipped(self) -> bool:
+        return bool(self.mirror_ratio >= FLIP_RATIO)
 
     @property
     def n_slices(self) -> int:
@@ -224,17 +232,50 @@ def postprocess(mask: np.ndarray) -> np.ndarray:
     return out
 
 
-def segment_volume(net: UNet, vol: Volume, batch_size: int = 16, clean: bool = True) -> VolumeResult:
+def orientation_check(net: UNet, display: np.ndarray, prob: np.ndarray, batch_size: int = 16) -> float:
+    """Ratio of liver found in the left-right mirrored volume to liver found in the volume as given.
+
+    A model trained on radiological orientation finds far less liver in a flipped scan, so a ratio above
+    ``FLIP_RATIO`` suggests the input's left-right orientation is wrong. On the 34 AMOS patients the ratio is
+    0.13-0.73 as given and 1.4-7.7 when mirrored.
+    """
+    mirrored = predict_slices(net, np.ascontiguousarray(display[:, :, ::-1]), batch_size)
+    return float((mirrored > 0.5).sum()) / max(float((prob > 0.5).sum()), 1.0)
+
+
+def segment_volume(net: UNet, vol: Volume, batch_size: int = 16, clean: bool = True,
+                   uncertainty: bool = False, check_orientation: bool = True) -> VolumeResult:
+    """Segment every axial slice, clean the mask in 3D and measure the liver volume.
+
+    ``uncertainty=True`` also runs test-time augmentation on the slices that contain liver (about 8x slower) and
+    fills ``var`` and ``slice_flags``. ``check_orientation`` adds one mirrored pass to detect flipped scans.
+    """
+    from .quality import check_prediction
+    from .uncertainty import tta_batch
+
     prob = predict_slices(net, vol.display, batch_size)
     raw = prob > 0.5
     mask = postprocess(raw) if clean else raw
-    return VolumeResult(
+    res = VolumeResult(
         prob=prob,
         mask=mask,
         raw_mask=raw,
         volume_ml=float(mask.sum()) * vol.voxel_volume_ml,
         slices_with_liver=[int(k) for k in np.nonzero(mask.any(axis=(1, 2)))[0]],
     )
+    if check_orientation:
+        res.mirror_ratio = orientation_check(net, vol.display, prob, batch_size)
+    if uncertainty:
+        res.var = np.zeros_like(prob)
+        ks = res.slices_with_liver  # slices outside the cleaned liver only hold blobs that post-processing removed
+        for s in range(0, len(ks), 8):
+            chunk = ks[s : s + 8]
+            for k, r in zip(chunk, tta_batch(net, [vol.display[k] for k in chunk]), strict=True):
+                res.var[k] = r.var
+                flags = [f for f in check_prediction(r) if f.code != "empty_mask"]
+                if flags:
+                    res.slice_flags[int(k)] = flags
+    return res
 
 
 def mask_volume_ml(mask: np.ndarray, spacing: tuple[float, float, float]) -> float:
