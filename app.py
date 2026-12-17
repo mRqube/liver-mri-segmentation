@@ -7,12 +7,10 @@ import tempfile
 
 import gradio as gr
 import numpy as np
-import torch
 from PIL import Image
 
-from liverseg.inference import _is_dicom, dice, load_image, load_model, predict
-from liverseg.quality import assess
-from liverseg.uncertainty import tta_predict
+from liverseg.backends import ApiBackend, LocalBackend
+from liverseg.inference import _is_dicom, dice, load_image_bytes
 from liverseg.visualize import (
     AMBER,
     TEAL,
@@ -21,13 +19,13 @@ from liverseg.visualize import (
     mask_overlay,
     uncertainty_overlay,
 )
-from liverseg.volume import load_volume, save_mask_nifti, segment_volume
+from liverseg.volume import load_volume, save_mask_nifti
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 EX_DIR = os.path.join(HERE, "examples")
-torch.set_num_threads(max(1, os.cpu_count() or 1))
-
-NETS = {name: load_model(name) for name in ("ours", "baseline")}
+# LIVERSEG_API_URL set (docker-compose): the UI calls the FastAPI service. Otherwise the models run in-process.
+API_URL = os.environ.get("LIVERSEG_API_URL")
+BACKEND = ApiBackend(API_URL) if API_URL else LocalBackend()
 EXAMPLES = json.load(open(os.path.join(EX_DIR, "examples.json")))
 MAX_SLICES = 400
 
@@ -78,7 +76,9 @@ def _rgb(path):
 def run(path, compare):
     if not path:
         raise gr.Error("Upload an image or pick an example.")
-    image = load_image(path)
+    with open(path, "rb") as f:
+        data = f.read()
+    image = load_image_bytes(data)
     if image.ndim != 2 or min(image.shape) < 32:
         raise gr.Error("Please give a single 2D slice of at least 32 x 32 pixels.")
 
@@ -88,25 +88,27 @@ def run(path, compare):
         if hit and hit[0].shape == image.shape:
             gt, ex = hit
 
-    tta = tta_predict(NETS["ours"], image)
-    flags = assess(image, tta, _rgb(path))
-    ours = predict(NETS["ours"], image)  # identical to tta.prob; kept for the summary properties
-    lines = [f"**Ours:** liver covers **{ours.area_percent:.1f}%** of the slice · mean confidence inside the mask "
-             f"**{ours.mean_confidence:.2f}** · TTA-unstable region **{100 * tta.uncertain_fraction():.0f}%** "
-             "of the liver"]
+    try:
+        ours = BACKEND.segment_slice(image, data, _rgb(path), "ours", uncertainty=True)
+        base = BACKEND.segment_slice(image, data, None, "baseline", uncertainty=False) if compare else None
+    except RuntimeError as e:
+        raise gr.Error(str(e)) from e
+    conf = float(ours.prob[ours.mask].mean()) if ours.mask.any() else float("nan")
+    lines = [f"**Ours:** liver covers **{100 * ours.mask.mean():.1f}%** of the slice · mean confidence inside the "
+             f"mask **{conf:.2f}** · TTA-unstable region **{100 * ours.uncertain_fraction:.0f}%** of the liver"]
     base_img = None
     if compare:
-        base = predict(NETS["baseline"], image)
-        base_img = mask_overlay(image, base.prob, AMBER, gt)
-        lines.append(f"**Baseline:** liver covers **{base.area_percent:.1f}%** of the slice")
+        base_img = mask_overlay(image, base.prob, AMBER, gt, mask=base.mask)
+        lines.append(f"**Baseline:** liver covers **{100 * base.mask.mean():.1f}%** of the slice")
     if gt is not None:
         txt = f"Ground truth available ({ex['note']}). Dice: **ours {dice(ours.mask, gt):.3f}**"
         if compare:
             txt += f" · baseline {dice(base.mask, gt):.3f}"
         lines.append(txt + ". The dashed white line is the ground truth.")
-    return (mask_overlay(image, ours.prob, TEAL, gt), confidence_overlay(image, ours.prob),
-            uncertainty_overlay(image, tta.std), gr.update(value=base_img, visible=compare),
-            flags_html(flags), "\n\n".join(lines))
+    lines.append(f"*Backend: {BACKEND.name}.*")
+    return (mask_overlay(image, ours.prob, TEAL, gt, mask=ours.mask), confidence_overlay(image, ours.prob),
+            uncertainty_overlay(image, ours.std), gr.update(value=base_img, visible=compare),
+            flags_html(ours.flags), "\n\n".join(lines))
 
 
 def run_volume(path, model_name, clean, uncertainty):
@@ -118,7 +120,12 @@ def run_volume(path, model_name, clean, uncertainty):
         raise gr.Error(f"Could not read the volume: {e}") from e
     if vol.display.shape[0] > MAX_SLICES:
         raise gr.Error(f"The volume has {vol.display.shape[0]} axial slices; the demo accepts up to {MAX_SLICES}.")
-    res = segment_volume(NETS[model_name], vol, clean=clean, uncertainty=uncertainty)
+    with open(path, "rb") as f:
+        data = f.read()
+    try:
+        res = BACKEND.segment_volume(vol, data, model_name, clean, uncertainty)
+    except RuntimeError as e:
+        raise gr.Error(str(e)) from e
 
     out_dir = tempfile.mkdtemp(prefix="liverseg_")  # Gradio serves this file for download; nothing is kept
     mask_path = save_mask_nifti(res.mask, vol, os.path.join(out_dir, f"liver_mask_{model_name}.nii.gz"))
@@ -165,7 +172,7 @@ def _views(state, k, row):
         return None, None, None, ""
     vol, res = state["vol"], state["res"]
     k, row = int(k), int(row)
-    axial = mask_overlay(vol.display[k], res.prob[k], TEAL, mask=res.mask[k])
+    axial = mask_overlay(vol.display[k], None, TEAL, mask=res.mask[k])
     coronal = coronal_overlay(vol.display, res.mask, row, vol.spacing, axial_index=k)
     unc = uncertainty_overlay(vol.display[k], np.sqrt(res.var[k])) if res.var is not None else None
     if res.var is None:

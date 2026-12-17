@@ -1,0 +1,9 @@
+# Gradio UI that calls the API (LIVERSEG_API_URL); no PyTorch or onnxruntime needed
+gradio>=5
+httpx
+numpy
+opencv-python-headless
+pillow
+pydicom>=2.4
+nibabel>=5
+scipy
