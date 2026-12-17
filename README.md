@@ -168,7 +168,7 @@ pip install -r requirements.txt
 python app.py                                          # open http://127.0.0.1:7860
 ```
 
-No GPU is needed: one slice takes about 0.1 s on a laptop CPU.
+No GPU is needed: one slice takes about 40 ms on a 2-core CPU (see [CPU latency](#cpu-latency)).
 
 ### Command line
 
@@ -200,9 +200,58 @@ tta = tta_predict(net, img)              # tta.prob (same as predict), tta.mean,
 ### Docker
 
 ```bash
-docker build -t liver-mri .
-docker run -p 7860:7860 liver-mri
+docker compose up --build        # API on :8000 (docs at /docs) + UI on :7860 that calls the API
+docker build -t liver-mri . && docker run -p 7860:7860 liver-mri   # single container, as on Hugging Face
 ```
+
+## Production serving
+
+A **FastAPI** service (`liverseg/api.py`) serves both models through **onnxruntime**, with no PyTorch in the serving image.
+
+| Endpoint | What it does |
+|---|---|
+| `POST /segment` | One 2D slice (PNG, JPG, BMP, TIFF, DICOM) → liver area, mean confidence, TTA uncertainty, quality flags, mask PNG; optional probability and uncertainty maps |
+| `POST /segment-volume` | NIfTI or a zip of one DICOM series → liver volume in mL, slices with liver, orientation check, per-slice flags, mask as NIfTI on the input's grid (in the JSON, or `?format=nifti` for the file itself) |
+| `GET /health` | Liveness, backend and precision |
+| `GET /model-info` | Architecture, expected input, preprocessing, AMOS metrics, out-of-scope uses, licences, disclaimer |
+
+```bash
+uvicorn liverseg.api:app --port 8000                       # interactive docs: http://localhost:8000/docs
+curl -F file=@examples/amos_0591_s044.png "localhost:8000/segment?return_mask=false"
+curl -F file=@scan.nii.gz "localhost:8000/segment-volume?format=nifti" -o liver_mask.nii.gz -D - | grep X-Liver-Volume
+```
+
+- **Typed contract:** Pydantic request and response schemas, so the OpenAPI docs at `/docs` are complete and every response field is described.
+- **No storage of uploads:** files are parsed in memory (the multipart spool limit is raised so nothing goes to a temp file), never logged (uvicorn runs with `--no-access-log`), and dropped after the response; responses carry `Cache-Control: no-store`. In docker-compose the API container is read-only.
+- **Size limits:** 20 MB per slice and 300 MB per volume by default, enforced by an ASGI middleware both on `Content-Length` and while streaming (413). Gzip and zip uploads are capped when unpacked.
+- **Errors:** 400 for unreadable files, 413 for oversized ones, 422 for bad parameters. An input that does not look like MRI still gets a prediction, with an `error`-level flag.
+- **Docker:** `docker/api.Dockerfile` exports the fp32 ONNX models from the `.pt` weights in a build stage, then ships only onnxruntime (its Python dependencies take about 0.5 GB). `docker-compose.yml` runs the API and a Gradio UI that calls it (`LIVERSEG_API_URL`). Neither container contains PyTorch. The single-file Hugging Face Space keeps running the models in-process.
+
+### ONNX export and INT8
+
+```bash
+python scripts/export_onnx.py                  # weights/onnx/{ours,baseline}.onnx, checked against PyTorch
+LIVERSEG_PRECISION=int8 uvicorn liverseg.api:app   # serve the static INT8 models instead
+```
+
+- **fp32 ONNX matches PyTorch:** identical masks except pixels sitting within 10⁻³ of the 0.5 threshold, mean difference < 10⁻⁵, maximum < 10⁻³ (tested on all six examples for both models). A strict 10⁻⁴ maximum is not attainable: against a float64 reference, PyTorch's own fp32 CPU kernels are off by up to 8.6 × 10⁻⁴ on AMOS slices while onnxruntime is off by at most 1.8 × 10⁻⁴, so the gap is PyTorch rounding, not an export error. AMOS Dice is identical (0.9134).
+- **Static INT8** (QDQ, per-channel int8 weights, uint8 activations calibrated on 64 training-distribution MRI slices, first and last convolutions in fp32): 4× smaller and about 1.8× faster than fp32 ONNX. Across five calibration draws its AMOS Dice ranged from 0.908 to 0.915 (fp32: 0.913); the committed files score 0.914 (ours) and 0.835 (baseline). These two 5 MB files are committed because calibration needs training data that is not in the repository.
+- **Dynamic INT8** (`quantize_dynamic`, what is usually tried first) is **5–6× slower** than fp32 on this CPU, because it turns every convolution into `ConvInteger`, which onnxruntime runs on a slow path. It is measured below but not offered for serving.
+
+### CPU latency
+
+Intel Xeon @ 2.30 GHz, **2 cores** (the size of a free Hugging Face CPU Space). Medians after warm-up; `scripts/benchmark_latency.py` runs each backend in its own process. Full table: [`docs/latency.md`](docs/latency.md).
+
+| Backend | 1 slice | Batch of 16 (per slice) | Slice + TTA | 40-slice volume (256²) | Model size | AMOS Dice |
+|---|---|---|---|---|---|---|
+| PyTorch fp32 | 39 ms | 34 ms | 262 ms | 3.0 s | 19.6 MB | 0.9134 |
+| ONNX fp32 | 51 ms | 56 ms | 434 ms | 4.6 s | 19.6 MB | 0.9134 |
+| **ONNX INT8 static** | **29 ms** | **33 ms** | 250 ms | **2.8 s** | **5.1 MB** | 0.9137 |
+| ONNX INT8 dynamic | 240 ms | 256 ms | 2,001 ms | 20.6 s | 5.0 MB | 0.9136 |
+
+API end to end (`POST /segment`, PNG upload to JSON, fp32 ONNX): **58 ms** per slice, 441 ms with TTA uncertainty.
+
+On this 2-core machine, onnxruntime fp32 is about 25 % *slower* than PyTorch 2.15 (an opset-18 export gave the same graph and speed). The case for ONNX here is a serving image without PyTorch and the INT8 speed-up, not fp32 speed.
 
 ## Input the model expects
 
@@ -222,22 +271,30 @@ liverseg/
   volume.py               NIfTI / DICOM-series loading, reorientation, 3D segmentation, volumetry
   uncertainty.py          test-time augmentation: mean probability and per-pixel variance
   quality.py              per-slice input and prediction quality flags
-  metrics.py              calibration (reliability, ECE, Brier), ROC AUC
+  metrics.py              calibration (reliability, ECE, Brier), ROC AUC, surface distances, statistics
   visualize.py            mask, confidence, uncertainty and coronal overlays
+  onnx_backend.py         ONNX export, INT8 quantisation, onnxruntime backend (no torch needed)
+  api.py                  FastAPI service: /segment, /segment-volume, /health, /model-info
+  backends.py             in-process or HTTP-API backend for the Gradio UI
 scripts/predict.py        command-line batch prediction (2D images)
 scripts/segment_volume.py command-line 3D segmentation + liver volume
 scripts/benchmark.py      reproducible AMOS benchmark: Dice, HD95, ASSD, CIs, Wilcoxon, calibration
 scripts/evaluate_uncertainty.py   TTA and quality-flag evaluation on AMOS (data not included)
 scripts/fit_uncertainty_threshold.py   label-free threshold for the uncertainty flag
+scripts/export_onnx.py    ONNX export (fp32), static / dynamic INT8
+scripts/benchmark_latency.py   CPU latency of every backend + INT8 accuracy
 tests/                    pytest: Dice regression on the examples, orientation round-trips,
                           synthetic DICOM series, sphere volumetry, 3D post-processing,
                           TTA geometry, quality flags, calibration metrics, surface distances,
-                          bootstrap / Wilcoxon, benchmark script end to end
-weights/                  two trained models (about 19.6 MB each) + licence
+                          bootstrap / Wilcoxon, benchmark script end to end, ONNX vs PyTorch,
+                          API endpoints and limits, UI backends (in-process vs API)
+weights/                  two trained models (about 19.6 MB each) + licence; onnx/: static INT8 models
 examples/                 6 AMOS slices with ground-truth masks + licence
 docs/                     figures used in this README
 .github/workflows/        CI (lint + tests) and automatic deploy to Hugging Face
-Dockerfile
+Dockerfile                single container (Gradio + PyTorch), as on Hugging Face
+docker/                   api.Dockerfile (onnxruntime, no torch), ui.Dockerfile (calls the API)
+docker-compose.yml        API + UI
 ```
 
 ## Testing
@@ -263,7 +320,7 @@ The workflow creates the Space if it doesn't exist. It runs free on CPU basic ha
 
 ## Tech stack
 
-PyTorch · OpenCV · NumPy · SciPy · nibabel · pydicom · Gradio · pytest · ruff · GitHub Actions · Docker · Hugging Face Spaces
+PyTorch · ONNX · onnxruntime (INT8) · FastAPI · Pydantic · OpenCV · NumPy · SciPy · nibabel · pydicom · Gradio · pytest · ruff · GitHub Actions · Docker · Hugging Face Spaces
 
 ## Data and licences
 
