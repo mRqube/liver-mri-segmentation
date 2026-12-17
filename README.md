@@ -1,7 +1,10 @@
 # Liver MRI Segmentation with Few Labels
 
 [![tests](https://github.com/mRqube/liver-mri-segmentation/actions/workflows/ci.yml/badge.svg)](https://github.com/mRqube/liver-mri-segmentation/actions/workflows/ci.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/mRqube/liver-mri-segmentation/badges/coverage.json)](https://github.com/mRqube/liver-mri-segmentation/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![Ruff](https://img.shields.io/badge/lint-ruff-261230)
+![mypy](https://img.shields.io/badge/types-mypy-2a6db2)
 ![PyTorch](https://img.shields.io/badge/PyTorch-2.x-ee4c2c)
 ![Gradio](https://img.shields.io/badge/demo-Gradio-orange)
 ![Code: MIT](https://img.shields.io/badge/code-MIT-green)
@@ -13,6 +16,8 @@ This web app and toolkit segments the **liver on abdominal MRI**. Its 2D U-Net w
 ![App screenshot](docs/app_screenshot.png)
 
 > ⚠️ Research and portfolio project. Not a medical device. Do not use it for diagnosis or treatment.
+
+**Documentation:** [model card](MODEL_CARD.md) (intended use, data, metrics, failure modes) · [architecture and method](docs/ARCHITECTURE.md) (diagrams, synthetic MRI + GIN, limitations) · [benchmark](docs/benchmark.md) · [CPU latency](docs/latency.md) · [changelog](CHANGELOG.md)
 
 ## Why this is hard
 
@@ -108,12 +113,12 @@ python scripts/segment_volume.py dicom_series.zip --json             # summary a
 from liverseg import load_model
 from liverseg.volume import load_volume, segment_volume, save_mask_nifti
 
-vol = load_volume("scan.nii.gz")         # or a DICOM zip / folder
+vol = load_volume("scan.nii.gz")  # or a DICOM zip / folder
 net = load_model("ours")
 res = segment_volume(net, vol)
-res.volume_ml, res.slices_with_liver     # liver volume in mL, slices that contain liver
-res.possibly_flipped                     # left-right orientation check
-res = segment_volume(net, vol, uncertainty=True)   # + res.var and res.slice_flags (TTA, slower)
+res.volume_ml, res.slices_with_liver  # liver volume in mL, slices that contain liver
+res.possibly_flipped  # left-right orientation check
+res = segment_volume(net, vol, uncertainty=True)  # + res.var and res.slice_flags (TTA, slower)
 save_mask_nifti(res.mask, vol, "liver.nii.gz")
 ```
 
@@ -184,17 +189,18 @@ For each image this writes `_mask.png`, `_overlay.png` and `_confidence.png`.
 ```python
 from liverseg import load_image, load_model, predict
 
-net = load_model("ours")                 # or "baseline"
+net = load_model("ours")  # or "baseline"
 pred = predict(net, load_image("examples/amos_0591_s044.png"))
-pred.mask              # boolean liver mask at the input size
-pred.prob              # probability map, 0..1
+pred.mask  # boolean liver mask at the input size
+pred.prob  # probability map, 0..1
 pred.area_percent, pred.mean_confidence, pred.uncertain_percent
 
 from liverseg.uncertainty import tta_predict
 from liverseg.quality import assess
+
 img = load_image("examples/amos_0544_s040.png")
-tta = tta_predict(net, img)              # tta.prob (same as predict), tta.mean, tta.var, tta.std
-[f.message for f in assess(img, tta)]    # ['High uncertainty: 97% of the liver region ...']
+tta = tta_predict(net, img)  # tta.prob (same as predict), tta.mean, tta.var, tta.std
+[f.message for f in assess(img, tta)]  # ['High uncertainty: 97% of the liver region ...']
 ```
 
 ### Docker
@@ -290,19 +296,28 @@ tests/                    pytest: Dice regression on the examples, orientation r
                           API endpoints and limits, UI backends (in-process vs API)
 weights/                  two trained models (about 19.6 MB each) + licence; onnx/: static INT8 models
 examples/                 6 AMOS slices with ground-truth masks + licence
-docs/                     figures used in this README
+docs/                     ARCHITECTURE.md, benchmark and latency results, figures used in this README
 .github/workflows/        CI (lint + tests) and automatic deploy to Hugging Face
 Dockerfile                single container (Gradio + PyTorch), as on Hugging Face
 docker/                   api.Dockerfile (onnxruntime, no torch), ui.Dockerfile (calls the API)
 docker-compose.yml        API + UI
+pyproject.toml            package metadata, pytest, coverage and mypy settings
+ruff.toml, .pre-commit-config.yaml   lint / format rules and commit hooks
+MODEL_CARD.md             intended use, data, metrics, failure modes, licences
+CHANGELOG.md              release notes
+.github/                  CI, Hugging Face deploy, issue and pull-request templates
 ```
 
-## Testing
+## Testing and development
 
 ```bash
-pip install -r requirements-dev.txt
-ruff check . && pytest -q
+pip install -r requirements-dev.txt mypy
+pre-commit install                       # ruff, ruff-format and file checks on every commit
+ruff check . && ruff format --check . && mypy
+pytest --cov                             # 92 % coverage; CI fails below 80 %
 ```
+
+CI runs lint, mypy and the tests on Python 3.10 and 3.12; the coverage badge is published from CI to the `badges` branch. Public code has type hints and docstrings (enforced by ruff's `ANN` and `D1` rules and checked with mypy). A pre-commit hook refuses scans and data archives (`.nii`, `.dcm`, `.npz`, `.zip`, ...), so patient data cannot be committed by accident.
 
 The tests check that each bundled example keeps its Dice within ±0.01, so a change that breaks preprocessing is caught immediately. The 3D tests round-trip volumes through six voxel orientations, stack a shuffled synthetic DICOM series, and check the volume of a sphere against 4/3·π·r³ (within 1 %).
 
@@ -320,7 +335,7 @@ The workflow creates the Space if it doesn't exist. It runs free on CPU basic ha
 
 ## Tech stack
 
-PyTorch · ONNX · onnxruntime (INT8) · FastAPI · Pydantic · OpenCV · NumPy · SciPy · nibabel · pydicom · Gradio · pytest · ruff · GitHub Actions · Docker · Hugging Face Spaces
+PyTorch · ONNX · onnxruntime (INT8) · FastAPI · Pydantic · OpenCV · NumPy · SciPy · nibabel · pydicom · Gradio · pytest · ruff · mypy · pre-commit · GitHub Actions · Docker · Hugging Face Spaces
 
 ## Data and licences
 
