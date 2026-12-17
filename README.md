@@ -75,7 +75,7 @@ Upload a `.nii` / `.nii.gz` file or a `.zip` of one DICOM series, in the app's *
 4. **Measure:** liver volume = voxel count × voxel size (from the affine), in mL.
 5. **Export:** the mask is written back as NIfTI on the **same voxel grid and affine as the input**, so it overlays correctly in 3D Slicer, ITK-SNAP or any viewer.
 
-The app shows an axial slice slider, a coronal reformat drawn at true proportions, the volume readout, and a download link for the mask.
+The app shows an axial slice slider, a coronal reformat drawn at true proportions, the volume readout, a download link for the mask, a warning if the scan looks flipped left-right, and (optionally) the TTA uncertainty and quality flag of each slice.
 
 ```bash
 python scripts/segment_volume.py scan.nii.gz --out results/          # writes results/scan_liver.nii.gz
@@ -87,12 +87,53 @@ from liverseg import load_model
 from liverseg.volume import load_volume, segment_volume, save_mask_nifti
 
 vol = load_volume("scan.nii.gz")         # or a DICOM zip / folder
-res = segment_volume(load_model("ours"), vol)
+net = load_model("ours")
+res = segment_volume(net, vol)
 res.volume_ml, res.slices_with_liver     # liver volume in mL, slices that contain liver
+res.possibly_flipped                     # left-right orientation check
+res = segment_volume(net, vol, uncertainty=True)   # + res.var and res.slice_flags (TTA, slower)
 save_mask_nifti(res.mask, vol, "liver.nii.gz")
 ```
 
 Checked by hand on two real T2 scans (a NIfTI stored in LPS order and a DICOM series): the liver lands on the image's left in both, and on the NIfTI case with a reference mask the volume came out at 1,529 mL against 1,493 mL for the ground truth. Those scans come from the training datasets, so this is an orientation check, not an accuracy result.
+
+## Uncertainty and quality checks
+
+Every prediction comes with a measure of how much to trust it.
+
+**Test-time augmentation (TTA).** Each slice is also predicted under 7 small perturbations: gamma changes of the normalised intensities (0.8, 1.25), zooms of ±8 % about the centre, two combinations of both, and light Gaussian noise. Flips are not used, because the model never saw them in training. The predictions are mapped back to the original geometry, giving a per-pixel **mean probability** and **variance**. The mask itself still comes from the single un-augmented pass at threshold 0.5, so the Dice numbers above are unchanged. TTA costs about 0.25 s per slice on a 2-core CPU.
+
+**Per-slice quality flags,** shown as coloured banners in the app:
+
+| Flag | Level | Rule |
+|---|---|---|
+| Colour photo, blank, too small, too few grey levels | input error | image statistics of the upload |
+| No dark background, mostly bright (e.g. inverted), no structure, pure noise | input error | statistics after the model's own preprocessing; bounds set on training-distribution MRI |
+| No liver found | warning | empty mask |
+| High uncertainty | warning | more than 75 % of the liver region is unstable (TTA std > 0.1 or mean probability in 0.2–0.8). The threshold is the 90th percentile on training-distribution MRI, fitted without labels (`scripts/fit_uncertainty_threshold.py`) |
+| Scan flipped left-right (3D only) | warning | the mirrored volume gives ≥ 1.2× more liver than the volume as given |
+
+**Measured on AMOS** (34 patients, 1,863 slices, unseen hospitals; `scripts/evaluate_uncertainty.py`):
+
+| | This model | Baseline |
+|---|---|---|
+| ECE, all pixels (single pass → TTA mean) | 0.007 → 0.007 | 0.013 → 0.012 |
+| ECE, liver region (single pass → TTA mean) | 0.106 → 0.098 | 0.187 → 0.175 |
+| Brier score, liver region (single pass → TTA mean) | 0.115 → 0.110 | 0.198 → 0.191 |
+| AUROC: uncertainty score vs. bad slice (Dice < 0.8) | 0.89 | 0.90 |
+| Slices flagged "high uncertainty" | 14.5 % | 23.1 % |
+| Mean Dice of flagged / unflagged slices | 0.66 / 0.91 | 0.47 / 0.88 |
+| Bad slices caught by the flag | 59 % | 68 % |
+
+![Reliability diagram](docs/reliability.png)
+
+*The liver region is every pixel where the prediction or the TTA mean exceeds 0.01, or the ground truth is liver. Across all pixels ECE is tiny because almost all of the image is confidently background.*
+
+- Two patterns show up. Liver that the model misses gets a near-zero probability (the left-most point: 43 % of the lowest-probability pixels in the region are liver for this model, 64 % for the baseline), so those errors are **confidently wrong**. In the boundary band (0.2–0.8) both models are **under-confident**: pixels are liver more often than predicted. TTA reduces the calibration error by 6–8 % but does not remove it. This model is clearly better calibrated than the baseline.
+- The uncertainty score ranks bad slices well (AUROC ≈ 0.9), so the flag is a useful triage signal, not a guarantee: it misses about 4 in 10 bad slices.
+- **Input checks:** 0 false alarms on the 1,863 AMOS slices and on 1,122 training-distribution T2 slices; they catch colour images, blank images, masks, inverted contrast, noise and gradients (unit-tested).
+- **What they do not catch:** CT and T1 MRI slices have MRI-like image statistics, so the input checks do not detect them (none of 500 LiTS CT slices or 82 T1 slices trips an input check, and only 15 % of CT and 4 % of T1 slices get any flag, against 10 % for training-distribution T2). Treat the model as T2-only, whatever the flags say.
+- **Flipped inputs:** on single slices a mirror test was unreliable, but 74 % of mirrored AMOS slices still get a flag (mostly high uncertainty). For volumes the check is per scan: on the 34 AMOS patients the mirrored/original liver ratio is 0.13–0.73 as given and 1.4–7.7 when flipped, so the 1.2 threshold separates them all.
 
 ## Quick start
 
@@ -126,6 +167,12 @@ pred = predict(net, load_image("examples/amos_0591_s044.png"))
 pred.mask              # boolean liver mask at the input size
 pred.prob              # probability map, 0..1
 pred.area_percent, pred.mean_confidence, pred.uncertain_percent
+
+from liverseg.uncertainty import tta_predict
+from liverseg.quality import assess
+img = load_image("examples/amos_0544_s040.png")
+tta = tta_predict(net, img)              # tta.prob (same as predict), tta.mean, tta.var, tta.std
+[f.message for f in assess(img, tta)]    # ['High uncertainty: 97% of the liver region ...']
 ```
 
 ### Docker
@@ -151,11 +198,17 @@ liverseg/
   model.py                2D U-Net (GroupNorm, SiLU)
   inference.py            loading, preprocessing, prediction, Dice
   volume.py               NIfTI / DICOM-series loading, reorientation, 3D segmentation, volumetry
-  visualize.py            mask, confidence and coronal overlays
+  uncertainty.py          test-time augmentation: mean probability and per-pixel variance
+  quality.py              per-slice input and prediction quality flags
+  metrics.py              calibration (reliability, ECE, Brier), ROC AUC
+  visualize.py            mask, confidence, uncertainty and coronal overlays
 scripts/predict.py        command-line batch prediction (2D images)
 scripts/segment_volume.py command-line 3D segmentation + liver volume
+scripts/evaluate_uncertainty.py   calibration, TTA and flag evaluation on AMOS (data not included)
+scripts/fit_uncertainty_threshold.py   label-free threshold for the uncertainty flag
 tests/                    pytest: Dice regression on the examples, orientation round-trips,
-                          synthetic DICOM series, sphere volumetry, 3D post-processing
+                          synthetic DICOM series, sphere volumetry, 3D post-processing,
+                          TTA geometry, quality flags, calibration metrics
 weights/                  two trained models (about 19.6 MB each) + licence
 examples/                 6 AMOS slices with ground-truth masks + licence
 docs/                     figures used in this README
