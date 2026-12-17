@@ -29,3 +29,7 @@ weights/onnx/*.onnx
 .coverage.*
 coverage.xml
 htmlcov/
+
+# web demo tooling and builds
+web/tools/node_modules
+space/

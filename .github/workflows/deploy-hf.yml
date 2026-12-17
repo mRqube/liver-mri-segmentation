@@ -1,4 +1,6 @@
-# Pushes the app to a Hugging Face Space after the tests pass on main.
+# Deploys the in-browser demo to a static Hugging Face Space after the tests pass on main.
+# Hugging Face requires a paid plan for Gradio / Docker Spaces on CPU, but static Spaces are free, so the
+# Space is a static page (web/) that runs the fp32 ONNX model in the visitor's browser with ONNX Runtime Web.
 # Setup (once): in GitHub repo Settings -> Secrets and variables -> Actions, add
 #   secret   HF_TOKEN  = a Hugging Face access token with "write" permission
 #   variable HF_SPACE  = <your-hf-username>/liver-mri-segmentation
@@ -12,6 +14,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   deploy:
     if: ${{ (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success') && vars.HF_SPACE != '' }}
@@ -21,22 +26,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Build the Space folder
+      - name: Install the ONNX export tools
         run: |
-          mkdir space
-          cp -r app.py liverseg weights examples docs requirements.txt LICENSE space/
-          cat deploy/hf_space_header.md README.md > space/README.md
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install onnx onnxscript onnxruntime numpy opencv-python-headless pillow huggingface_hub
+      - name: Build the static Space (exports the fp32 ONNX models from the .pt weights)
+        run: bash deploy/build_space.sh space
       - name: Upload to the Space
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_SPACE: ${{ vars.HF_SPACE }}
         run: |
-          pip install huggingface_hub
           python - <<'PY'
           import os
           from huggingface_hub import HfApi
           api = HfApi(token=os.environ["HF_TOKEN"])
-          api.create_repo(os.environ["HF_SPACE"], repo_type="space", space_sdk="gradio", exist_ok=True)
+          api.create_repo(os.environ["HF_SPACE"], repo_type="space", space_sdk="static", exist_ok=True)
           api.upload_folder(folder_path="space", repo_id=os.environ["HF_SPACE"], repo_type="space",
                             commit_message="Deploy from GitHub")
           PY
