@@ -11,3 +11,11 @@ flagged/
 *.egg-info/
 .DS_Store
 Thumbs.db
+
+# never commit scans or patient data (only the 6 AMOS example slices in examples/ are allowed)
+*.nii
+*.nii.gz
+*.dcm
+*.npz
+*.zip
+data/

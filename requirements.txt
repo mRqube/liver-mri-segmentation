@@ -2,5 +2,7 @@ torch>=2.1
 numpy
 opencv-python-headless
 pillow
-pydicom
+pydicom>=2.4
+nibabel>=5
+scipy
 gradio>=5
