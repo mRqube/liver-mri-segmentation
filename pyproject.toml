@@ -1,0 +1,8 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+    # torch's deprecated TorchScript ONNX exporter (kept on purpose: it produced the measured models)
+    "ignore:You are using the legacy TorchScript-based ONNX export:DeprecationWarning",
+    "ignore:The feature will be removed:DeprecationWarning",
+    "ignore:Converting a tensor to a Python boolean:torch.jit.TracerWarning",
+]

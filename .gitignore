@@ -19,3 +19,7 @@ Thumbs.db
 *.npz
 *.zip
 data/
+
+# fp32 / dynamic ONNX exports are built from the .pt weights (scripts/export_onnx.py); static INT8 is committed
+weights/onnx/*.onnx
+!weights/onnx/*.int8.onnx

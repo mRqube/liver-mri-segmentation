@@ -1,4 +1,11 @@
 -r requirements.txt
 pytest
+pytest-cov
 ruff
 matplotlib
+onnx
+onnxscript
+onnxruntime
+fastapi
+httpx
+python-multipart
