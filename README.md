@@ -1,14 +1,14 @@
 # Liver MRI Segmentation with Few Labels
 
-[![tests](https://github.com/YOUR_GITHUB_USERNAME/liver-mri-segmentation/actions/workflows/ci.yml/badge.svg)](https://github.com/YOUR_GITHUB_USERNAME/liver-mri-segmentation/actions/workflows/ci.yml)
+[![tests](https://github.com/mRqube/liver-mri-segmentation/actions/workflows/ci.yml/badge.svg)](https://github.com/mRqube/liver-mri-segmentation/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![PyTorch](https://img.shields.io/badge/PyTorch-2.x-ee4c2c)
 ![Gradio](https://img.shields.io/badge/demo-Gradio-orange)
 ![Code: MIT](https://img.shields.io/badge/code-MIT-green)
 
-This web app and toolkit segments the **liver on abdominal MRI**. Its 2D U-Net was trained mostly on **CT**, with only **30 labelled MRI patients** and synthetic MRI made by a diffusion model. Upload a slice to get the liver mask, a confidence map, and a side-by-side comparison with a baseline model.
+This web app and toolkit segments the **liver on abdominal MRI**. Its 2D U-Net was trained mostly on **CT**, with only **30 labelled MRI patients** and synthetic MRI made by a diffusion model. Upload a single slice to get the liver mask, a confidence map and a side-by-side comparison with a baseline model, or upload a whole **3D scan (NIfTI or DICOM series)** to get a 3D liver mask and the **liver volume in mL**.
 
-**Live demo:** https://huggingface.co/spaces/YOUR_HF_USERNAME/liver-mri-segmentation
+**Live demo:** https://huggingface.co/spaces/mRqube/liver-mri-segmentation
 
 ![App screenshot](docs/app_screenshot.png)
 
@@ -63,12 +63,41 @@ The baseline is the same U-Net and the same data, without synthetic MRI and GIN.
 - **AMOS 0544:** the liver is much brighter than in the T2 training scans. The model finds only its outer edge, and the confidence map shows the doubt.
 - **AMOS 0556:** the vessels are bright, as in a contrast-enhanced scan. The model misses the back of the liver near the kidney, and the baseline does better on this slice.
 
-**Limitations:** the model was trained on T2-weighted MRI only. It works on single 2D slices at 128 × 128, with no 3D context. Slices near the top and bottom of the liver are the hardest.
+**Limitations:** the model was trained on T2-weighted MRI only. It segments each axial slice on its own at 128 × 128; 3D information is used only in post-processing. Slices near the top and bottom of the liver are the hardest, and with thick slices (5–8 mm, common in abdominal MRI) the volume is a coarse estimate.
+
+## 3D volumes and liver volumetry
+
+Upload a `.nii` / `.nii.gz` file or a `.zip` of one DICOM series, in the app's **3D volume** tab or on the command line. The pipeline:
+
+1. **Load and reorient.** NIfTI is read with nibabel. DICOM slices are grouped by series, sorted by their position along the slice normal, and turned into a voxel grid with an affine (LPS → RAS). The volume is then reordered, without resampling, into the radiological layout of the training slices: slices inferior → superior, rows anterior → posterior, columns patient right → left.
+2. **Segment slice by slice** with exactly the 2D preprocessing (a test checks the batched volume path matches single-slice prediction to 1e-5).
+3. **Clean up in 3D:** keep the largest 3D connected component, fill enclosed holes in 3D and in each axial slice.
+4. **Measure:** liver volume = voxel count × voxel size (from the affine), in mL.
+5. **Export:** the mask is written back as NIfTI on the **same voxel grid and affine as the input**, so it overlays correctly in 3D Slicer, ITK-SNAP or any viewer.
+
+The app shows an axial slice slider, a coronal reformat drawn at true proportions, the volume readout, and a download link for the mask.
+
+```bash
+python scripts/segment_volume.py scan.nii.gz --out results/          # writes results/scan_liver.nii.gz
+python scripts/segment_volume.py dicom_series.zip --json             # summary as JSON
+```
+
+```python
+from liverseg import load_model
+from liverseg.volume import load_volume, segment_volume, save_mask_nifti
+
+vol = load_volume("scan.nii.gz")         # or a DICOM zip / folder
+res = segment_volume(load_model("ours"), vol)
+res.volume_ml, res.slices_with_liver     # liver volume in mL, slices that contain liver
+save_mask_nifti(res.mask, vol, "liver.nii.gz")
+```
+
+Checked by hand on two real T2 scans (a NIfTI stored in LPS order and a DICOM series): the liver lands on the image's left in both, and on the NIfTI case with a reference mask the volume came out at 1,529 mL against 1,493 mL for the ground truth. Those scans come from the training datasets, so this is an orientation check, not an accuracy result.
 
 ## Quick start
 
 ```bash
-git clone https://github.com/YOUR_GITHUB_USERNAME/liver-mri-segmentation.git
+git clone https://github.com/mRqube/liver-mri-segmentation.git
 cd liver-mri-segmentation
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install torch --index-url https://download.pytorch.org/whl/cpu   # or your CUDA build
@@ -121,9 +150,12 @@ app.py                    Gradio web app
 liverseg/
   model.py                2D U-Net (GroupNorm, SiLU)
   inference.py            loading, preprocessing, prediction, Dice
-  visualize.py            mask and confidence overlays
-scripts/predict.py        command-line batch prediction
-tests/                    pytest: shapes, model loading, Dice regression on the examples
+  volume.py               NIfTI / DICOM-series loading, reorientation, 3D segmentation, volumetry
+  visualize.py            mask, confidence and coronal overlays
+scripts/predict.py        command-line batch prediction (2D images)
+scripts/segment_volume.py command-line 3D segmentation + liver volume
+tests/                    pytest: Dice regression on the examples, orientation round-trips,
+                          synthetic DICOM series, sphere volumetry, 3D post-processing
 weights/                  two trained models (about 19.6 MB each) + licence
 examples/                 6 AMOS slices with ground-truth masks + licence
 docs/                     figures used in this README
@@ -138,7 +170,7 @@ pip install -r requirements-dev.txt
 ruff check . && pytest -q
 ```
 
-The tests check that each bundled example keeps its Dice within ±0.01, so a change that breaks preprocessing is caught immediately.
+The tests check that each bundled example keeps its Dice within ±0.01, so a change that breaks preprocessing is caught immediately. The 3D tests round-trip volumes through six voxel orientations, stack a shuffled synthetic DICOM series, and check the volume of a sphere against 4/3·π·r³ (within 1 %).
 
 ## Deploying to Hugging Face Spaces
 
@@ -147,14 +179,14 @@ Every push to `main` that passes the tests is deployed automatically by `.github
 1. Create a Hugging Face **access token** with write permission.
 2. In this GitHub repository, open **Settings → Secrets and variables → Actions**:
    - add the secret `HF_TOKEN` (your token);
-   - add the variable `HF_SPACE` (`YOUR_HF_USERNAME/liver-mri-segmentation`).
+   - add the variable `HF_SPACE` (`mRqube/liver-mri-segmentation`).
 3. Push, or run the workflow by hand from the **Actions** tab.
 
 The workflow creates the Space if it doesn't exist. It runs free on CPU basic hardware.
 
 ## Tech stack
 
-PyTorch · OpenCV · NumPy · Gradio · pydicom · pytest · ruff · GitHub Actions · Docker · Hugging Face Spaces
+PyTorch · OpenCV · NumPy · SciPy · nibabel · pydicom · Gradio · pytest · ruff · GitHub Actions · Docker · Hugging Face Spaces
 
 ## Data and licences
 
