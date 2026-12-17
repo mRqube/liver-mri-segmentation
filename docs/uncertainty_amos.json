@@ -1,0 +1,68 @@
+{
+ "ours": {
+  "patient_dice": 0.913525620289647,
+  "patient_dice_tta_mean_mask": 0.9129133714835708,
+  "slices": 1863,
+  "ece_all_pixels": 0.007154104825881814,
+  "ece_all_pixels_tta": 0.006598988134028239,
+  "ece_liver_region": 0.10556198680542417,
+  "ece_liver_region_tta": 0.09757917253554246,
+  "brier_liver_region": 0.11499086748205338,
+  "brier_liver_region_tta": 0.1097621911552975,
+  "auroc_uncertainty_vs_bad_slice": 0.8948495670418809,
+  "bad_slice_threshold": 0.8,
+  "bad_slices": 257,
+  "high_uncertainty_flagged": 270,
+  "mean_dice_flagged": 0.6584280844398215,
+  "mean_dice_unflagged": 0.9094669572671013,
+  "bad_slices_caught_by_flag": 0.5875486381322957,
+  "any_flag_rate": 0.14814814814814814,
+  "flag_counts": {
+   "empty_mask": 6,
+   "high_uncertainty": 270
+  },
+  "seconds": 823.0
+ },
+ "baseline": {
+  "patient_dice": 0.8295015623505784,
+  "patient_dice_tta_mean_mask": 0.8214861014739351,
+  "slices": 1863,
+  "ece_all_pixels": 0.012753429317835751,
+  "ece_all_pixels_tta": 0.011959855136483098,
+  "ece_liver_region": 0.18684533221591232,
+  "ece_liver_region_tta": 0.1754114950743997,
+  "brier_liver_region": 0.19764965336883786,
+  "brier_liver_region_tta": 0.19124117091217807,
+  "auroc_uncertainty_vs_bad_slice": 0.8990917812026502,
+  "bad_slice_threshold": 0.8,
+  "bad_slices": 486,
+  "high_uncertainty_flagged": 431,
+  "mean_dice_flagged": 0.4747218876810523,
+  "mean_dice_unflagged": 0.8821709096958094,
+  "bad_slices_caught_by_flag": 0.6831275720164609,
+  "any_flag_rate": 0.24691358024691357,
+  "flag_counts": {
+   "empty_mask": 29,
+   "high_uncertainty": 431
+  },
+  "seconds": 668.5
+ },
+ "amos_mirrored_flag_rate": 0.740343347639485,
+ "flag_rates_other_inputs": {
+  "mri_t2_training": {
+   "slices": 1122,
+   "input_error_rate": 0.0,
+   "any_flag_rate": 0.10338680926916222
+  },
+  "ct_lits": {
+   "slices": 500,
+   "input_error_rate": 0.0,
+   "any_flag_rate": 0.146
+  },
+  "mri_t1_p0": {
+   "slices": 82,
+   "input_error_rate": 0.0,
+   "any_flag_rate": 0.036585365853658534
+  }
+ }
+}
