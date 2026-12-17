@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Medical or clinical questions
+    url: https://github.com/mRqube/liver-mri-segmentation/blob/main/MODEL_CARD.md#intended-use
+    about: This is research software, not a medical device. Please ask a qualified clinician; see the model card for intended use.

@@ -1,0 +1,28 @@
+# pip install pre-commit && pre-commit install      # then every commit runs these
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.7
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: detect-private-key
+      - id: check-added-large-files
+        args: [--maxkb=21000]   # the two .pt weights are ~19.6 MB; anything bigger is a mistake
+
+  - repo: local
+    hooks:
+      - id: no-patient-data
+        name: no scans or data archives (only the 6 AMOS example slices are allowed)
+        entry: scans and data archives must not be committed
+        language: fail
+        files: \.(nii|nii\.gz|dcm|npz|zip|mha|nrrd)$
