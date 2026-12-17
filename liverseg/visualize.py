@@ -26,11 +26,17 @@ def _outline(mask: np.ndarray, thick: int = 2) -> np.ndarray:
     return cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_GRADIENT, np.ones((thick, thick), np.uint8)) > 0
 
 
-def mask_overlay(image, prob, color=TEAL, ground_truth=None, size: int = 448) -> np.ndarray:
-    """Liver filled and outlined in `color`; optional ground truth as a dashed white outline."""
+def mask_overlay(image, prob, color=TEAL, ground_truth=None, size: int = 448, mask=None) -> np.ndarray:
+    """Liver filled and outlined in `color`; optional ground truth as a dashed white outline.
+
+    By default the mask is ``prob > 0.5``; pass ``mask`` to draw a post-processed mask instead.
+    """
     big = _upscale(to_rgb(image), size)
     H, W = big.shape[:2]
-    m = cv2.resize(prob, (W, H), interpolation=cv2.INTER_LINEAR) > 0.5
+    if mask is None:
+        m = cv2.resize(prob, (W, H), interpolation=cv2.INTER_LINEAR) > 0.5
+    else:
+        m = cv2.resize(mask.astype(np.uint8), (W, H), interpolation=cv2.INTER_NEAREST) > 0
     out = big.copy()
     out[m] = out[m] * 0.55 + color * 0.45
     out[_outline(m, 3)] = color
@@ -53,3 +59,25 @@ def confidence_overlay(image, prob, size: int = 448) -> np.ndarray:
     band = (p > 0.2) & (p < 0.8)
     out[_outline(band, 2) & band] = np.array([120, 200, 255], np.float32)
     return out.clip(0, 255).astype(np.uint8)
+
+
+def coronal_overlay(volume, mask, row: int, spacing, axial_index: int | None = None, color=TEAL,
+                    size: int = 448) -> np.ndarray:
+    """Coronal reformat of a display-layout volume (z, row, col) at ``row``, superior at the top.
+
+    The height is scaled by the slice spacing so the anatomy keeps its true proportions. A thin
+    white line marks the axial slice currently shown, if ``axial_index`` is given.
+    """
+    sz, _, sx = spacing
+    img = np.ascontiguousarray(volume[::-1, row, :], dtype=np.float32)
+    m = np.ascontiguousarray(mask[::-1, row, :])
+    z, w = img.shape
+    h_true = max(1, int(round(z * sz / sx)))
+    img = cv2.resize(img, (w, h_true), interpolation=cv2.INTER_LINEAR)
+    m = cv2.resize(m.astype(np.uint8), (w, h_true), interpolation=cv2.INTER_NEAREST)
+    out = mask_overlay(img, None, color, size=size, mask=m)
+    if axial_index is not None:
+        y = int(round((z - 1 - axial_index + 0.5) / z * out.shape[0]))
+        y = min(max(y, 0), out.shape[0] - 1)
+        out[y, ::2] = 255
+    return out
