@@ -48,7 +48,29 @@ Per-patient Dice, mean of 3 training seeds. **Held-out MRI** is 46 patients. **A
 - **Boundaries** are tighter: HD95 on AMOS drops from about 15 pixels to about 8.
 - **Within the same hospitals**, the gain is large with 5 patients (+0.068) and almost disappears with 30.
 
-The bundled weights are the 30-patient models from seed 0. On AMOS they score 0.913 (this model) and 0.827 (baseline).
+The bundled weights are the 30-patient models from seed 0. On AMOS they score 0.913 (this model) and 0.827 (baseline); see the reproducible benchmark below.
+
+### Reproducible benchmark (bundled weights, AMOS)
+
+`scripts/benchmark.py` recomputes every number in this table from the AMOS slices. The data is public but not bundled; the script takes a path to it. With `--check` it fails if Dice drifts from the reference values by more than ±0.002, so it doubles as a regression test for preprocessing and weights.
+
+| Metric (34 patients, mean [95 % CI]) | This model | Baseline | Difference | Wilcoxon p | Patients better with ours |
+|---|---|---|---|---|---|
+| Dice ↑ (128 × 128, reference protocol) | **0.913** [0.898, 0.926] | 0.827 [0.768, 0.875] | +0.086 [+0.046, +0.135] | 1.5 × 10⁻⁷ | 30 / 34 |
+| Dice ↑ (native resolution, as in the app) | **0.914** [0.899, 0.926] | 0.830 [0.770, 0.879] | +0.084 [+0.043, +0.134] | 2.8 × 10⁻⁶ | 28 / 34 |
+| HD95 ↓ (px at 128 × 128) | **8.5** [6.6, 10.6] | 16.1 [11.8, 21.2] | −7.6 [−11.2, −4.3] | 1.2 × 10⁻⁴ | 27 / 34 |
+| ASSD ↓ (px at 128 × 128) | **1.46** [1.25, 1.70] | 3.18 [2.26, 4.22] | −1.72 [−2.62, −0.95] | 1.0 × 10⁻⁶ | 30 / 34 |
+
+![Per-patient Dice](docs/benchmark_dice.png)
+
+The gain is concentrated where the baseline breaks down: on 7 patients the baseline is at or below 0.75 Dice (five of them near 0.5), while this model stays above 0.82 on all but one. Full table, per-patient values and the boundary-error figure: [`docs/benchmark.md`](docs/benchmark.md), [`docs/benchmark.json`](docs/benchmark.json).
+
+```bash
+python scripts/benchmark.py --amos path/to/amos_mri --out docs/ --check          # about 4 min on a 2-core CPU
+python scripts/benchmark.py --amos path/to/amos_mri --out docs/ --check --tta    # + TTA calibration, about 35 min
+```
+
+*Protocol (identical to the original evaluation): bilinear resize to 128 × 128, per-slice min-max to [−1, 1], threshold 0.5; ground truth resized to 128 × 128 with nearest neighbour; per-patient Dice pools all of a patient's slices. HD95 / ASSD are 2D surface distances pooled per patient, with the image diagonal for slices where only one side has liver. CIs: 10,000 bootstrap resamples of patients, seed 0.*
 
 ### Baseline comparison
 
@@ -113,13 +135,13 @@ Every prediction comes with a measure of how much to trust it.
 | High uncertainty | warning | more than 75 % of the liver region is unstable (TTA std > 0.1 or mean probability in 0.2–0.8). The threshold is the 90th percentile on training-distribution MRI, fitted without labels (`scripts/fit_uncertainty_threshold.py`) |
 | Scan flipped left-right (3D only) | warning | the mirrored volume gives ≥ 1.2× more liver than the volume as given |
 
-**Measured on AMOS** (34 patients, 1,863 slices, unseen hospitals; `scripts/evaluate_uncertainty.py`):
+**Measured on AMOS** (34 patients, 1,863 slices, unseen hospitals; calibration from `scripts/benchmark.py --tta`, flags from `scripts/evaluate_uncertainty.py`):
 
 | | This model | Baseline |
 |---|---|---|
 | ECE, all pixels (single pass → TTA mean) | 0.007 → 0.007 | 0.013 → 0.012 |
-| ECE, liver region (single pass → TTA mean) | 0.106 → 0.098 | 0.187 → 0.175 |
-| Brier score, liver region (single pass → TTA mean) | 0.115 → 0.110 | 0.198 → 0.191 |
+| ECE, liver region (single pass → TTA mean) | 0.110 → 0.098 | 0.197 → 0.175 |
+| Brier score, liver region (single pass → TTA mean) | 0.120 → 0.110 | 0.209 → 0.191 |
 | AUROC: uncertainty score vs. bad slice (Dice < 0.8) | 0.89 | 0.90 |
 | Slices flagged "high uncertainty" | 14.5 % | 23.1 % |
 | Mean Dice of flagged / unflagged slices | 0.66 / 0.91 | 0.47 / 0.88 |
@@ -127,9 +149,9 @@ Every prediction comes with a measure of how much to trust it.
 
 ![Reliability diagram](docs/reliability.png)
 
-*The liver region is every pixel where the prediction or the TTA mean exceeds 0.01, or the ground truth is liver. Across all pixels ECE is tiny because almost all of the image is confidently background.*
+*The liver region is every pixel where the predicted probability (for TTA, the single pass or the TTA mean) exceeds 0.01, or the ground truth is liver. Across all pixels ECE is tiny because almost all of the image is confidently background.*
 
-- Two patterns show up. Liver that the model misses gets a near-zero probability (the left-most point: 43 % of the lowest-probability pixels in the region are liver for this model, 64 % for the baseline), so those errors are **confidently wrong**. In the boundary band (0.2–0.8) both models are **under-confident**: pixels are liver more often than predicted. TTA reduces the calibration error by 6–8 % but does not remove it. This model is clearly better calibrated than the baseline.
+- Two patterns show up. Liver that the model misses gets a near-zero probability (the left-most point of the single-pass curve: 62 % of the lowest-probability pixels in the region are liver for this model, 84 % for the baseline), so those errors are **confidently wrong**. In the boundary band (0.2–0.8) both models are **under-confident**: pixels are liver more often than predicted. TTA reduces the calibration error by 11 % but does not remove it. This model is clearly better calibrated than the baseline.
 - The uncertainty score ranks bad slices well (AUROC ≈ 0.9), so the flag is a useful triage signal, not a guarantee: it misses about 4 in 10 bad slices.
 - **Input checks:** 0 false alarms on the 1,863 AMOS slices and on 1,122 training-distribution T2 slices; they catch colour images, blank images, masks, inverted contrast, noise and gradients (unit-tested).
 - **What they do not catch:** CT and T1 MRI slices have MRI-like image statistics, so the input checks do not detect them (none of 500 LiTS CT slices or 82 T1 slices trips an input check, and only 15 % of CT and 4 % of T1 slices get any flag, against 10 % for training-distribution T2). Treat the model as T2-only, whatever the flags say.
@@ -204,11 +226,13 @@ liverseg/
   visualize.py            mask, confidence, uncertainty and coronal overlays
 scripts/predict.py        command-line batch prediction (2D images)
 scripts/segment_volume.py command-line 3D segmentation + liver volume
-scripts/evaluate_uncertainty.py   calibration, TTA and flag evaluation on AMOS (data not included)
+scripts/benchmark.py      reproducible AMOS benchmark: Dice, HD95, ASSD, CIs, Wilcoxon, calibration
+scripts/evaluate_uncertainty.py   TTA and quality-flag evaluation on AMOS (data not included)
 scripts/fit_uncertainty_threshold.py   label-free threshold for the uncertainty flag
 tests/                    pytest: Dice regression on the examples, orientation round-trips,
                           synthetic DICOM series, sphere volumetry, 3D post-processing,
-                          TTA geometry, quality flags, calibration metrics
+                          TTA geometry, quality flags, calibration metrics, surface distances,
+                          bootstrap / Wilcoxon, benchmark script end to end
 weights/                  two trained models (about 19.6 MB each) + licence
 examples/                 6 AMOS slices with ground-truth masks + licence
 docs/                     figures used in this README
