@@ -1,4 +1,5 @@
 """Loading, preprocessing and prediction for the liver MRI segmenter."""
+
 from __future__ import annotations
 
 import io
@@ -72,24 +73,29 @@ def load_image_bytes(data: bytes) -> np.ndarray:
 def preprocess(image: np.ndarray) -> np.ndarray:
     """Resize to 128 x 128 (bilinear) and min-max scale to [-1, 1], the same steps used in training."""
     x = cv2.resize(image.astype(np.float32), (IMG_SIZE, IMG_SIZE), interpolation=cv2.INTER_LINEAR)
-    lo, hi = float(x.min()), float(x.max())
+    lo, hi = float(np.min(x)), float(np.max(x))
     return ((x - lo) / (hi - lo + 1e-8) * 2.0 - 1.0).astype(np.float32)
 
 
 @dataclass
 class Prediction:
+    """Liver probability for one slice, with summary properties."""
+
     prob: np.ndarray  # liver probability at the input's size, float32 in [0, 1]
 
     @property
     def mask(self) -> np.ndarray:
+        """Boolean liver mask (probability > 0.5)."""
         return self.prob > 0.5
 
     @property
     def area_percent(self) -> float:
+        """Share of the slice predicted as liver, in percent."""
         return 100.0 * float(self.mask.mean())
 
     @property
     def mean_confidence(self) -> float:
+        """Mean probability inside the mask (NaN if the mask is empty)."""
         m = self.mask
         return float(self.prob[m].mean()) if m.any() else float("nan")
 
@@ -124,6 +130,7 @@ def predict(net: Model, image: np.ndarray) -> Prediction:
 
 
 def dice(a: np.ndarray, b: np.ndarray) -> float:
+    """Dice overlap of two binary masks (1.0 if both are empty)."""
     a, b = a.astype(bool), b.astype(bool)
     s = a.sum() + b.sum()
     return float(2 * (a & b).sum() / s) if s else 1.0

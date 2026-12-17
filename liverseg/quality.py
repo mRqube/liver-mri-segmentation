@@ -28,11 +28,14 @@ COLOURFUL_THR = 15.0  # Hasler-Susstrunk colourfulness of an RGB upload
 
 @dataclass(frozen=True)
 class Flag:
+    """A quality warning or input error for one slice."""
+
     code: str
     level: str  # "error" (input out of range) or "warning" (prediction may be unreliable)
     message: str
 
     def as_dict(self) -> dict:
+        """Plain dict, for JSON responses."""
         return {"code": self.code, "level": self.level, "message": self.message}
 
 
@@ -62,7 +65,7 @@ def check_input(image: np.ndarray, rgb: np.ndarray | None = None) -> list[Flag]:
     """Flags for an input slice. ``rgb`` is the original upload if it had colour channels."""
     flags: list[Flag] = []
 
-    def err(code, msg):
+    def err(code: str, msg: str) -> None:
         flags.append(Flag(code, "error", msg))
 
     if rgb is not None and rgb.ndim == 3 and rgb.shape[2] >= 3 and colourfulness(rgb[..., :3]) > COLOURFUL_THR:
@@ -96,14 +99,18 @@ def check_prediction(tta: TTAResult) -> list[Flag]:
     flags: list[Flag] = []
     mask = tta.mask
     if not mask.any():
-        flags.append(Flag("empty_mask", "warning",
-                          "No liver found. Check that this is an axial slice at liver level."))
+        flags.append(Flag("empty_mask", "warning", "No liver found. Check that this is an axial slice at liver level."))
         return flags
     u = tta.uncertain_fraction()
     if u > UNCERTAIN_FRACTION_THR:
-        flags.append(Flag("high_uncertainty", "warning",
-                          f"High uncertainty: {100 * u:.0f}% of the liver region changes under small "
-                          "intensity and scale perturbations. Treat this mask with caution."))
+        flags.append(
+            Flag(
+                "high_uncertainty",
+                "warning",
+                f"High uncertainty: {100 * u:.0f}% of the liver region changes under small "
+                "intensity and scale perturbations. Treat this mask with caution.",
+            )
+        )
     return flags
 
 

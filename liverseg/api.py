@@ -27,6 +27,7 @@ import io
 import json
 import os
 import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
@@ -37,15 +38,19 @@ from fastapi.responses import JSONResponse, Response
 from PIL import Image
 from pydantic import BaseModel, Field
 from starlette.formparsers import MultiPartParser
+from starlette.requests import Request
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import __version__
 from .inference import MODELS, ROOT, load_image_bytes, predict
-from .quality import assess
+from .quality import Flag, assess
 from .uncertainty import tta_predict
 from .volume import load_volume_bytes, nifti_gz_bytes, segment_volume
 
-DISCLAIMER = ("Research and portfolio software. Not a medical device and not clinically validated; "
-              "do not use for diagnosis or treatment.")
+DISCLAIMER = (
+    "Research and portfolio software. Not a medical device and not clinically validated; "
+    "do not use for diagnosis or treatment."
+)
 MB = 1024 * 1024
 MAX_IMAGE_BYTES = int(float(os.environ.get("LIVERSEG_MAX_IMAGE_MB", 20)) * MB)
 MAX_VOLUME_BYTES = int(float(os.environ.get("LIVERSEG_MAX_VOLUME_MB", 300)) * MB)
@@ -60,7 +65,7 @@ ModelName = Literal["ours", "baseline"]
 class _Models:
     """Loads both models once, with the configured backend and precision."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.nets: dict = {}
         self.backend = ""
         self.precision = os.environ.get("LIVERSEG_PRECISION", "fp32")
@@ -92,19 +97,26 @@ MODELS_LOADED = _Models()
 
 
 class FlagOut(BaseModel):
+    """One quality flag."""
+
     code: str = Field(examples=["high_uncertainty"])
-    level: Literal["error", "warning"] = Field(description="error: input looks out of range; warning: prediction "
-                                                           "may be unreliable")
+    level: Literal["error", "warning"] = Field(
+        description="error: input looks out of range; warning: prediction may be unreliable"
+    )
     message: str
 
 
 class Timing(BaseModel):
+    """Server-side timings in milliseconds."""
+
     decode_ms: float
     inference_ms: float
     total_ms: float
 
 
 class SegmentResponse(BaseModel):
+    """Result of POST /segment."""
+
     model: ModelName
     backend: str
     precision: str
@@ -114,7 +126,8 @@ class SegmentResponse(BaseModel):
     mean_confidence: float | None = Field(description="Mean probability inside the mask (null if no liver)")
     uncertain_fraction: float | None = Field(
         description="Share of the liver region that is unstable under test-time augmentation (null if "
-                    "uncertainty=false). Above 0.75 the slice is flagged.")
+        "uncertainty=false). Above 0.75 the slice is flagged."
+    )
     flags: list[FlagOut]
     mask_png: str | None = Field(None, description="Base64 PNG, 0 = background, 255 = liver, input size")
     probability_png: str | None = Field(None, description="Base64 8-bit PNG of the liver probability (x255)")
@@ -124,6 +137,8 @@ class SegmentResponse(BaseModel):
 
 
 class VolumeResponse(BaseModel):
+    """Result of POST /segment-volume (format=json)."""
+
     model: ModelName
     backend: str
     precision: str
@@ -143,6 +158,8 @@ class VolumeResponse(BaseModel):
 
 
 class Health(BaseModel):
+    """Result of GET /health."""
+
     status: Literal["ok"]
     version: str
     backend: str
@@ -152,8 +169,9 @@ class Health(BaseModel):
 
 # ----------------------------------------------------------------------------- app
 
+
 @asynccontextmanager
-async def _lifespan(_app):
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     MODELS_LOADED.load()
     yield
 
@@ -163,8 +181,8 @@ app = FastAPI(
     title="Liver MRI segmentation API",
     version=__version__,
     description="2D U-Net liver segmentation on abdominal T2 MRI, trained mostly on CT with 30 labelled MRI "
-                "patients plus synthetic MRI. Uploads are processed in memory and never stored.\n\n"
-                f"**{DISCLAIMER}**",
+    "patients plus synthetic MRI. Uploads are processed in memory and never stored.\n\n"
+    f"**{DISCLAIMER}**",
     license_info={"name": "Code: MIT. Model weights: CC BY-NC-SA 4.0 (non-commercial)."},
 )
 
@@ -172,10 +190,10 @@ app = FastAPI(
 class _LimitUploadSize:
     """Pure ASGI middleware: 413 for request bodies above the per-endpoint limit (checked while streaming)."""
 
-    def __init__(self, inner):
+    def __init__(self, inner: ASGIApp) -> None:
         self.inner = inner
 
-    async def __call__(self, scope, receive, send):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         limit = LIMITS.get(scope.get("path", "")) if scope["type"] == "http" else None
         if limit is None:
             return await self.inner(scope, receive, send)
@@ -184,7 +202,7 @@ class _LimitUploadSize:
             return await self._reject(send, limit)
         seen, exceeded, started = 0, False, False
 
-        async def counting_receive():
+        async def counting_receive() -> Message:
             nonlocal seen, exceeded
             if exceeded:  # stop feeding the app once the limit is passed
                 return {"type": "http.disconnect"}
@@ -196,7 +214,7 @@ class _LimitUploadSize:
                     return {"type": "http.disconnect"}
             return msg
 
-        async def guarded_send(msg):
+        async def guarded_send(msg: Message) -> None:
             nonlocal started
             if exceeded:  # the app's own error response is replaced by a 413 below
                 return
@@ -212,10 +230,15 @@ class _LimitUploadSize:
             await self._reject(send, limit)
 
     @staticmethod
-    async def _reject(send, limit):
+    async def _reject(send: Send, limit: int) -> None:
         body = json.dumps({"detail": f"Upload too large: the limit is {limit // MB} MB."}).encode()
-        await send({"type": "http.response.start", "status": 413,
-                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 413,
+                "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())],
+            }
+        )
         await send({"type": "http.response.body", "body": body})
 
 
@@ -223,7 +246,7 @@ app.add_middleware(_LimitUploadSize)
 
 
 @app.middleware("http")
-async def _no_store(request, call_next):
+async def _no_store(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -235,7 +258,7 @@ def _png_b64(a: np.ndarray) -> str:
     return base64.b64encode(buf.getvalue()).decode()
 
 
-def _flags(fl) -> list[FlagOut]:
+def _flags(fl: list[Flag]) -> list[FlagOut]:
     return [FlagOut(**f.as_dict()) for f in fl]
 
 
@@ -250,9 +273,15 @@ async def _read(file: UploadFile, limit: int) -> bytes:
 
 @app.get("/health", response_model=Health, tags=["service"])
 def health() -> Health:
+    """Liveness check: models loaded, backend and precision."""
     MODELS_LOADED.load()
-    return Health(status="ok", version=__version__, backend=MODELS_LOADED.backend,
-                  precision=MODELS_LOADED.precision, models=list(MODELS_LOADED.nets))
+    return Health(
+        status="ok",
+        version=__version__,
+        backend=MODELS_LOADED.backend,
+        precision=MODELS_LOADED.precision,
+        models=list(MODELS_LOADED.nets),
+    )
 
 
 @app.get("/model-info", tags=["service"])
@@ -269,19 +298,26 @@ def model_info() -> dict:
             "units": "per-patient Dice; HD95 / ASSD in pixels at 128 x 128",
         }
     return {
-        "name": "liverseg", "version": __version__, "backend": MODELS_LOADED.backend,
+        "name": "liverseg",
+        "version": __version__,
+        "backend": MODELS_LOADED.backend,
         "precision": MODELS_LOADED.precision,
         "models": {m: {"description": d, "weights": os.path.basename(p)} for m, (d, p) in MODELS.items()},
         "architecture": "2D U-Net, channels (32, 64, 128, 256, 256), GroupNorm(8), SiLU, bilinear upsampling, "
-                        "4.9 M parameters, 1 input channel, 1 logit output",
+        "4.9 M parameters, 1 input channel, 1 logit output",
         "input": "Axial T2-weighted abdominal MRI at liver level, radiological orientation (liver on the image's "
-                 "left). 2D: PNG, JPG, BMP, TIFF or DICOM. 3D: NIfTI (.nii, .nii.gz) or a zip of one DICOM series.",
+        "left). 2D: PNG, JPG, BMP, TIFF or DICOM. 3D: NIfTI (.nii, .nii.gz) or a zip of one DICOM series.",
         "preprocessing": "bilinear resize to 128 x 128, per-slice min-max scaling to [-1, 1]",
         "threshold": 0.5,
         "uncertainty": "test-time augmentation: gamma 0.8 / 1.25, zoom 0.92 / 1.08, two combinations, Gaussian "
-                       "noise; no flips. Mask from the single un-augmented pass.",
-        "out_of_scope": ["CT", "T1-weighted or contrast-enhanced MRI", "non-axial slices", "paediatric scans",
-                         "clinical decision-making"],
+        "noise; no flips. Mask from the single un-augmented pass.",
+        "out_of_scope": [
+            "CT",
+            "T1-weighted or contrast-enhanced MRI",
+            "non-axial slices",
+            "paediatric scans",
+            "clinical decision-making",
+        ],
         "metrics": metrics,
         "limits_mb": {"image": MAX_IMAGE_BYTES // MB, "volume": MAX_VOLUME_BYTES // MB},
         "licences": {"code": "MIT", "weights": "CC BY-NC-SA 4.0 (non-commercial)"},
@@ -290,8 +326,12 @@ def model_info() -> dict:
     }
 
 
-@app.post("/segment", response_model=SegmentResponse, tags=["segmentation"],
-          responses={400: {"description": "Unreadable image"}, 413: {"description": "Upload too large"}})
+@app.post(
+    "/segment",
+    response_model=SegmentResponse,
+    tags=["segmentation"],
+    responses={400: {"description": "Unreadable image"}, 413: {"description": "Upload too large"}},
+)
 async def segment(
     file: Annotated[UploadFile, File(description="One 2D slice: PNG, JPG, BMP, TIFF or DICOM")],
     model: Annotated[ModelName, Query()] = "ours",
@@ -299,11 +339,12 @@ async def segment(
     return_mask: Annotated[bool, Query()] = True,
     return_maps: Annotated[bool, Query(description="Also return probability and uncertainty maps as PNG")] = False,
 ) -> SegmentResponse:
+    """Segment the liver on one 2D slice, with optional TTA uncertainty and quality flags."""
     t0 = time.perf_counter()
     data = await _read(file, MAX_IMAGE_BYTES)
     try:
         image = load_image_bytes(data)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         raise HTTPException(400, f"Could not read the image: {type(e).__name__}") from e
     if image.ndim != 2 or min(image.shape) < 32:
         raise HTTPException(400, "Expected a single 2D slice of at least 32 x 32 pixels.")
@@ -325,14 +366,18 @@ async def segment(
         if not (prob > 0.5).any():
             from .quality import Flag
 
-            flags.append(Flag("empty_mask", "warning", "No liver found. Check that this is an axial slice at "
-                                                       "liver level."))
+            flags.append(
+                Flag("empty_mask", "warning", "No liver found. Check that this is an axial slice at liver level.")
+            )
     t2 = time.perf_counter()
 
     mask = prob > 0.5
     return SegmentResponse(
-        model=model, backend=MODELS_LOADED.backend, precision=MODELS_LOADED.precision,
-        width=int(image.shape[1]), height=int(image.shape[0]),
+        model=model,
+        backend=MODELS_LOADED.backend,
+        precision=MODELS_LOADED.precision,
+        width=int(image.shape[1]),
+        height=int(image.shape[0]),
         liver_area_percent=round(100 * float(mask.mean()), 3),
         mean_confidence=round(float(prob[mask].mean()), 4) if mask.any() else None,
         uncertain_fraction=None if unc is None else round(unc, 4),
@@ -340,30 +385,45 @@ async def segment(
         mask_png=_png_b64(mask.astype(np.uint8) * 255) if return_mask else None,
         probability_png=_png_b64((prob * 255).round().astype(np.uint8)) if return_maps else None,
         uncertainty_png=_png_b64((np.clip(std / 0.5, 0, 1) * 255).round().astype(np.uint8))
-        if (return_maps and std is not None) else None,
-        timing=Timing(decode_ms=round(1000 * (t1 - t0), 1), inference_ms=round(1000 * (t2 - t1), 1),
-                      total_ms=round(1000 * (time.perf_counter() - t0), 1)),
+        if (return_maps and std is not None)
+        else None,
+        timing=Timing(
+            decode_ms=round(1000 * (t1 - t0), 1),
+            inference_ms=round(1000 * (t2 - t1), 1),
+            total_ms=round(1000 * (time.perf_counter() - t0), 1),
+        ),
     )
 
 
-@app.post("/segment-volume", tags=["segmentation"],
-          responses={200: {"model": VolumeResponse,
-                           "content": {"application/gzip": {"description": "NIfTI mask when format=nifti"}}},
-                     400: {"description": "Unreadable volume"}, 413: {"description": "Upload too large"}})
+@app.post(
+    "/segment-volume",
+    tags=["segmentation"],
+    responses={
+        200: {
+            "model": VolumeResponse,
+            "content": {"application/gzip": {"description": "NIfTI mask when format=nifti"}},
+        },
+        400: {"description": "Unreadable volume"},
+        413: {"description": "Upload too large"},
+    },
+)
 async def segment_volume_endpoint(
     file: Annotated[UploadFile, File(description="NIfTI (.nii / .nii.gz) or a .zip of one DICOM series")],
     model: Annotated[ModelName, Query()] = "ours",
     clean: Annotated[bool, Query(description="Keep the largest 3D component and fill holes")] = True,
     uncertainty: Annotated[bool, Query(description="TTA on liver slices + per-slice flags (about 8x slower)")] = False,
     return_mask: Annotated[bool, Query(description="Include the mask as base64 NIfTI in the JSON")] = True,
-    format: Annotated[Literal["json", "nifti"], Query(description="nifti: return the mask file itself, with the "
-                                                                "volume in the X-Liver-Volume-mL header")] = "json",
-):
+    format: Annotated[
+        Literal["json", "nifti"],
+        Query(description="nifti: return the mask file itself, with the volume in the X-Liver-Volume-mL header"),
+    ] = "json",
+) -> Response:
+    """Segment a 3D volume, measure the liver volume and return the mask on the input grid."""
     t0 = time.perf_counter()
     data = await _read(file, MAX_VOLUME_BYTES)
     try:
         vol = load_volume_bytes(data)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         raise HTTPException(400, f"Could not read the volume: {e}") from e
     del data
     if vol.display.shape[0] > 1000:
@@ -373,32 +433,47 @@ async def segment_volume_endpoint(
     t2 = time.perf_counter()
 
     if format == "nifti":
-        return Response(nifti_gz_bytes(res.mask, vol), media_type="application/gzip", headers={
-            "Content-Disposition": f'attachment; filename="liver_mask_{model}.nii.gz"',
-            "X-Liver-Volume-mL": f"{res.volume_ml:.1f}",
-            "X-Possibly-Flipped": str(res.possibly_flipped).lower(),
-            "X-Disclaimer": "Research software, not a medical device",
-        })
+        return Response(
+            nifti_gz_bytes(res.mask, vol),
+            media_type="application/gzip",
+            headers={
+                "Content-Disposition": f'attachment; filename="liver_mask_{model}.nii.gz"',
+                "X-Liver-Volume-mL": f"{res.volume_ml:.1f}",
+                "X-Possibly-Flipped": str(res.possibly_flipped).lower(),
+                "X-Disclaimer": "Research software, not a medical device",
+            },
+        )
     std_b64 = None
     if uncertainty and res.var is not None:
         std8 = (np.clip(np.sqrt(res.var) / 0.5, 0, 1) * 255).round().astype(np.uint8)
         std_b64 = base64.b64encode(nifti_gz_bytes(std8, vol)).decode()
     out = VolumeResponse(
-        model=model, backend=MODELS_LOADED.backend, precision=MODELS_LOADED.precision,
-        liver_volume_ml=round(res.volume_ml, 2), shape=list(vol.shape),
-        spacing_mm=[round(s, 4) for s in vol.spacing], orientation="".join(vol.axcodes),
-        n_axial_slices=res.n_slices, slices_with_liver=res.slices_with_liver,
+        model=model,
+        backend=MODELS_LOADED.backend,
+        precision=MODELS_LOADED.precision,
+        liver_volume_ml=round(res.volume_ml, 2),
+        shape=list(vol.shape),
+        spacing_mm=[round(s, 4) for s in vol.spacing],
+        orientation="".join(vol.axcodes),
+        n_axial_slices=res.n_slices,
+        slices_with_liver=res.slices_with_liver,
         mirror_ratio=None if res.mirror_ratio != res.mirror_ratio else round(res.mirror_ratio, 3),
         possibly_flipped=res.possibly_flipped,
         slice_flags={k: _flags(v) for k, v in res.slice_flags.items()},
         mask_nifti_gz=base64.b64encode(nifti_gz_bytes(res.mask, vol)).decode() if return_mask else None,
         uncertainty_nifti_gz=std_b64,
-        timing=Timing(decode_ms=round(1000 * (t1 - t0), 1), inference_ms=round(1000 * (t2 - t1), 1),
-                      total_ms=round(1000 * (time.perf_counter() - t0), 1)),
+        timing=Timing(
+            decode_ms=round(1000 * (t1 - t0), 1),
+            inference_ms=round(1000 * (t2 - t1), 1),
+            total_ms=round(1000 * (time.perf_counter() - t0), 1),
+        ),
     )
     return JSONResponse(out.model_dump())
 
 
 def decode_png(b64: str) -> np.ndarray:
     """Helper for clients: base64 PNG from a response -> uint8 array."""
-    return cv2.imdecode(np.frombuffer(base64.b64decode(b64), np.uint8), cv2.IMREAD_UNCHANGED)
+    a = cv2.imdecode(np.frombuffer(base64.b64decode(b64), np.uint8), cv2.IMREAD_UNCHANGED)
+    if a is None:
+        raise ValueError("not a PNG")
+    return a

@@ -18,12 +18,13 @@ from liverseg.inference import load_model
 from liverseg.uncertainty import tta_batch
 
 
-def main():
+def main(argv: list[str] | None = None) -> None:
+    """Command-line entry point."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("npz", help=".npz with stacks of 2D training-distribution MRI slices")
     ap.add_argument("--key", action="append", help="array(s) to use (default: all)")
     ap.add_argument("--quantile", type=float, default=0.9)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     data = np.load(args.npz)
     imgs = [a.astype(np.float32) for k in (args.key or data.files) for a in data[k]]

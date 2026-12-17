@@ -11,6 +11,7 @@ The segmentation mask is *not* changed: it still comes from the single un-augmen
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import cv2
@@ -18,8 +19,10 @@ import numpy as np
 
 from .inference import IMG_SIZE, Model, forward_probs, preprocess
 
-# (gamma, zoom, noise std). The first entry must be the identity.
-TTA_TRANSFORMS: tuple[tuple[float, float, float], ...] = (
+Transform = tuple[float, float, float]  # (gamma, zoom, noise std)
+
+# The first entry must be the identity.
+TTA_TRANSFORMS: tuple[Transform, ...] = (
     (1.0, 1.00, 0.00),
     (0.80, 1.00, 0.00),
     (1.25, 1.00, 0.00),
@@ -42,10 +45,12 @@ class TTAResult:
 
     @property
     def mask(self) -> np.ndarray:
+        """Boolean mask from the single pass (probability > 0.5)."""
         return self.prob > 0.5
 
     @property
     def std(self) -> np.ndarray:
+        """Per-pixel standard deviation over the TTA variants."""
         return np.sqrt(self.var)
 
     def uncertain_fraction(self, std_thr: float = 0.1) -> float:
@@ -67,8 +72,9 @@ def _augment(x: np.ndarray, gamma: float, zoom: float, noise: float, seed: int) 
         u = np.power(np.clip(u, 0, 1), gamma)
     m = cv2.getRotationMatrix2D((_C, _C), 0.0, zoom)
     if zoom != 1.0:
-        u = cv2.warpAffine(u, m, (IMG_SIZE, IMG_SIZE), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,
-                           borderValue=0.0)
+        u = cv2.warpAffine(
+            u, m, (IMG_SIZE, IMG_SIZE), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0
+        )
     if noise:
         u = np.clip(u + np.random.default_rng(seed).normal(0, noise, u.shape).astype(np.float32), 0, 1)
     return (u * 2.0 - 1.0).astype(np.float32), m
@@ -78,13 +84,16 @@ def _unwarp(p: np.ndarray, m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Map a probability map back to the original geometry, plus a validity mask for pixels it covers."""
     if np.allclose(m, cv2.getRotationMatrix2D((_C, _C), 0.0, 1.0)):
         return p, np.ones_like(p)
-    kw = dict(flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
-    back = cv2.warpAffine(p, m, (IMG_SIZE, IMG_SIZE), **kw)
-    valid = cv2.warpAffine(np.ones_like(p), m, (IMG_SIZE, IMG_SIZE), **kw) > 0.999
+    flags, border = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, cv2.BORDER_CONSTANT
+    back = cv2.warpAffine(p, m, (IMG_SIZE, IMG_SIZE), flags=flags, borderMode=border, borderValue=0.0)
+    ones = cv2.warpAffine(np.ones_like(p), m, (IMG_SIZE, IMG_SIZE), flags=flags, borderMode=border, borderValue=0.0)
+    valid = np.asarray(ones) > 0.999
     return back, valid.astype(np.float32)
 
 
-def tta_batch(net: Model, images: list[np.ndarray], transforms=TTA_TRANSFORMS) -> list[TTAResult]:
+def tta_batch(
+    net: Model, images: list[np.ndarray], transforms: Sequence[Transform] = TTA_TRANSFORMS
+) -> list[TTAResult]:
     """TTA for several 2D slices at once (one forward pass per slice-chunk)."""
     t = len(transforms)
     xs, ms = [], []
@@ -106,13 +115,13 @@ def tta_batch(net: Model, images: list[np.ndarray], transforms=TTA_TRANSFORMS) -
         var = (ws * (ps - mean) ** 2).sum(0) / wsum
         h, w = img.shape[:2]
 
-        def up(a, h=h, w=w):
+        def up(a: np.ndarray, h: int = h, w: int = w) -> np.ndarray:
             return cv2.resize(a.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
 
         out.append(TTAResult(prob=up(ps[0]), mean=np.clip(up(mean), 0, 1), var=np.maximum(up(var), 0)))
     return out
 
 
-def tta_predict(net: Model, image: np.ndarray, transforms=TTA_TRANSFORMS) -> TTAResult:
+def tta_predict(net: Model, image: np.ndarray, transforms: Sequence[Transform] = TTA_TRANSFORMS) -> TTAResult:
     """TTA for one 2D slice. ``result.prob`` equals ``predict(net, image).prob``."""
     return tta_batch(net, [image], transforms)[0]

@@ -19,6 +19,7 @@ import io
 import os
 import zipfile
 from dataclasses import dataclass, field
+from typing import IO, TYPE_CHECKING
 
 import cv2
 import nibabel as nib
@@ -27,6 +28,9 @@ from nibabel.orientations import apply_orientation, axcodes2ornt, io_orientation
 from scipy import ndimage
 
 from .inference import Model, forward_probs, preprocess
+
+if TYPE_CHECKING:
+    from pydicom.dataset import Dataset
 
 RAS = axcodes2ornt("RAS")
 FLIP_RATIO = 1.2  # mirrored volume gives >= 20 % more liver than the volume as given -> probably flipped
@@ -47,11 +51,14 @@ class Volume:
 
     @property
     def voxel_volume_ml(self) -> float:
+        """Volume of one voxel in mL."""
         return float(np.prod(self.spacing)) / 1000.0
 
 
 @dataclass
 class VolumeResult:
+    """Output of :func:`segment_volume`, in display layout (z, row, col)."""
+
     prob: np.ndarray  # float32 (Z, H, W) liver probability, display layout
     mask: np.ndarray  # bool (Z, H, W) after 3D post-processing
     raw_mask: np.ndarray  # bool (Z, H, W) thresholded at 0.5, before post-processing
@@ -63,10 +70,12 @@ class VolumeResult:
 
     @property
     def possibly_flipped(self) -> bool:
+        """True if the mirrored scan explains the liver much better (see ``FLIP_RATIO``)."""
         return bool(self.mirror_ratio >= FLIP_RATIO)
 
     @property
     def n_slices(self) -> int:
+        """Number of axial slices."""
         return int(self.prob.shape[0])
 
 
@@ -102,7 +111,7 @@ def _make_volume(data: np.ndarray, affine: np.ndarray, source: str) -> Volume:
     return Volume(
         display=to_display(data.astype(np.float32), affine),
         affine=affine,
-        shape=tuple(int(s) for s in data.shape),
+        shape=(int(data.shape[0]), int(data.shape[1]), int(data.shape[2])),
         spacing=_display_spacing(affine),
         source=source,
         axcodes=tuple(nib.aff2axcodes(affine)),
@@ -113,11 +122,14 @@ def _make_volume(data: np.ndarray, affine: np.ndarray, source: str) -> Volume:
 
 
 def load_nifti(path: str) -> Volume:
+    """Load a .nii / .nii.gz file."""
     img = nib.load(path)
+    if not isinstance(img, (nib.Nifti1Image, nib.Nifti2Image)):
+        raise ValueError(f"{path} is not a NIfTI image")
     return _make_volume(np.asanyarray(img.dataobj), img.affine, "nifti")
 
 
-def _read_zip(src) -> list:
+def _read_zip(src: str | IO[bytes]) -> list:
     """DICOM datasets from a zip given as a path or a file-like object (members are read into memory)."""
     import pydicom
 
@@ -172,7 +184,7 @@ def dicom_series_to_array(datasets: list) -> tuple[np.ndarray, np.ndarray]:
     else:
         step = normal * float(getattr(ds[0], "SliceThickness", 1.0) or 1.0)
 
-    def _slice(d):
+    def _slice(d: Dataset) -> np.ndarray:
         a = d.pixel_array.astype(np.float32)
         return a * float(getattr(d, "RescaleSlope", 1) or 1) + float(getattr(d, "RescaleIntercept", 0) or 0)
 
@@ -243,7 +255,7 @@ def postprocess(mask: np.ndarray) -> np.ndarray:
         return np.zeros_like(mask, dtype=bool)
     sizes = np.bincount(lab.ravel())
     sizes[0] = 0
-    out = lab == int(sizes.argmax())
+    out = lab == int(np.argmax(sizes))
     out = ndimage.binary_fill_holes(out)
     for k in range(out.shape[0]):
         if out[k].any():
@@ -262,8 +274,14 @@ def orientation_check(net: Model, display: np.ndarray, prob: np.ndarray, batch_s
     return float((mirrored > 0.5).sum()) / max(float((prob > 0.5).sum()), 1.0)
 
 
-def segment_volume(net: Model, vol: Volume, batch_size: int = 16, clean: bool = True,
-                   uncertainty: bool = False, check_orientation: bool = True) -> VolumeResult:
+def segment_volume(
+    net: Model,
+    vol: Volume,
+    batch_size: int = 16,
+    clean: bool = True,
+    uncertainty: bool = False,
+    check_orientation: bool = True,
+) -> VolumeResult:
     """Segment every axial slice, clean the mask in 3D and measure the liver volume.
 
     ``uncertainty=True`` also runs test-time augmentation on the slices that contain liver (about 8x slower) and
@@ -298,10 +316,11 @@ def segment_volume(net: Model, vol: Volume, batch_size: int = 16, clean: bool = 
 
 
 def mask_volume_ml(mask: np.ndarray, spacing: tuple[float, float, float]) -> float:
+    """Volume of a binary mask in mL, given the voxel spacing in mm."""
     return float(mask.sum()) * float(np.prod(spacing)) / 1000.0
 
 
-def to_nifti(array: np.ndarray, vol: Volume, dtype=np.uint8) -> nib.Nifti1Image:
+def to_nifti(array: np.ndarray, vol: Volume, dtype: type = np.uint8) -> nib.Nifti1Image:
     """A display-layout array put back on the input's voxel grid and affine."""
     img = nib.Nifti1Image(from_display(array.astype(dtype), vol.affine), vol.affine)
     img.header.set_data_dtype(dtype)
@@ -316,6 +335,6 @@ def save_mask_nifti(mask: np.ndarray, vol: Volume, path: str) -> str:
     return path
 
 
-def nifti_gz_bytes(array: np.ndarray, vol: Volume, dtype=np.uint8) -> bytes:
+def nifti_gz_bytes(array: np.ndarray, vol: Volume, dtype: type = np.uint8) -> bytes:
     """Like :func:`save_mask_nifti`, as gzipped NIfTI bytes in memory."""
     return gzip.compress(to_nifti(array, vol, dtype).to_bytes(), compresslevel=6)

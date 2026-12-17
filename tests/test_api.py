@@ -11,10 +11,10 @@ import pytest
 
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
-from fastapi.testclient import TestClient  # noqa: E402
-from starlette.formparsers import MultiPartParser  # noqa: E402
+from fastapi.testclient import TestClient
+from starlette.formparsers import MultiPartParser
 
-from liverseg import api  # noqa: E402
+from liverseg import api
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EX = os.path.join(ROOT, "examples")
@@ -65,8 +65,11 @@ def test_segment_png(client):
 def test_segment_flags_failure_case_and_baseline(client):
     j = client.post("/segment", files={"file": ("s.png", _png("amos_0544_s040.png"))}).json()
     assert "high_uncertainty" in [f["code"] for f in j["flags"]]
-    j = client.post("/segment", files={"file": ("s.png", _png())},
-                    params={"model": "baseline", "uncertainty": False, "return_mask": False}).json()
+    j = client.post(
+        "/segment",
+        files={"file": ("s.png", _png())},
+        params={"model": "baseline", "uncertainty": False, "return_mask": False},
+    ).json()
     assert j["model"] == "baseline" and j["uncertain_fraction"] is None and j["mask_png"] is None
 
 

@@ -6,6 +6,7 @@
 For each input it writes <name>_mask.png (0/255), <name>_overlay.png and <name>_confidence.png,
 and prints the liver area and mean confidence.
 """
+
 import argparse
 import os
 import sys
@@ -19,16 +20,20 @@ from liverseg.visualize import confidence_overlay, mask_overlay
 EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".dcm")
 
 
-def main():
+def main(argv: list[str] | None = None) -> None:
+    """Command-line entry point."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("input", help="an image file or a folder of images")
     ap.add_argument("--out", default="results", help="output folder (default: results)")
     ap.add_argument("--model", default="ours", choices=["ours", "baseline"])
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     if os.path.isdir(args.input):
-        files = sorted(os.path.join(args.input, f) for f in os.listdir(args.input)
-                       if f.lower().endswith(EXTS) and not f.lower().endswith("_gt.png"))
+        files = sorted(
+            os.path.join(args.input, f)
+            for f in os.listdir(args.input)
+            if f.lower().endswith(EXTS) and not f.lower().endswith("_gt.png")
+        )
     else:
         files = [args.input]
     if not files:
@@ -43,8 +48,10 @@ def main():
         Image.fromarray(pred.mask.astype("uint8") * 255).save(stem + "_mask.png")
         Image.fromarray(mask_overlay(image, pred.prob)).save(stem + "_overlay.png")
         Image.fromarray(confidence_overlay(image, pred.prob)).save(stem + "_confidence.png")
-        print(f"{os.path.basename(f)}: liver {pred.area_percent:.1f}% of slice, "
-              f"mean confidence {pred.mean_confidence:.2f}")
+        print(
+            f"{os.path.basename(f)}: liver {pred.area_percent:.1f}% of slice, "
+            f"mean confidence {pred.mean_confidence:.2f}"
+        )
 
 
 if __name__ == "__main__":

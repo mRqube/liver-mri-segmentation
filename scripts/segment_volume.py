@@ -26,14 +26,15 @@ def _stem(path: str) -> str:
     return name
 
 
-def main():
+def main(argv: list[str] | None = None) -> None:
+    """Command-line entry point."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("input", help=".nii / .nii.gz file, or a DICOM series as a .zip or a folder")
     ap.add_argument("--out", default="results", help="output folder (default: results)")
     ap.add_argument("--model", default="ours", choices=["ours", "baseline"])
     ap.add_argument("--no-clean", action="store_true", help="skip largest-component and hole-filling post-processing")
     ap.add_argument("--json", action="store_true", help="print the summary as JSON")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     vol = load_volume(args.input)
     res = segment_volume(load_model(args.model), vol, clean=not args.no_clean)
@@ -52,8 +53,10 @@ def main():
     if args.json:
         print(json.dumps(summary, indent=1))
     else:
-        print(f"{os.path.basename(args.input)}: liver volume {res.volume_ml:.1f} mL "
-              f"({len(res.slices_with_liver)}/{res.n_slices} slices) -> {out}")
+        print(
+            f"{os.path.basename(args.input)}: liver volume {res.volume_ml:.1f} mL "
+            f"({len(res.slices_with_liver)}/{res.n_slices} slices) -> {out}"
+        )
 
 
 if __name__ == "__main__":

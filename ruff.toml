@@ -1,7 +1,22 @@
-line-length = 130
+line-length = 120
+target-version = "py310"
 
 [lint]
-select = ["E", "F", "W", "I", "B", "UP"]
+select = [
+    "E", "F", "W",   # pycodestyle / pyflakes
+    "I",             # import order
+    "B",             # bugbear
+    "UP",            # modern syntax for the target version
+    "D1",            # public modules, classes and functions have docstrings
+    "ANN",           # type annotations
+    "BLE",           # no blind except without a reason
+    "RUF100",        # no unused noqa
+]
+ignore = ["D105", "D107", "ANN401"]
 
 [lint.per-file-ignores]
 "scripts/*" = ["E402"]
+"tests/*" = ["D", "ANN"]
+
+[format]
+quote-style = "double"

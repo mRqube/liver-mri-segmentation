@@ -19,17 +19,18 @@ class Reliability:
     """
 
     n_bins: int = 15
-    count: np.ndarray = field(default=None)
-    sum_prob: np.ndarray = field(default=None)
-    sum_pos: np.ndarray = field(default=None)
+    count: np.ndarray = field(init=False)
+    sum_prob: np.ndarray = field(init=False)
+    sum_pos: np.ndarray = field(init=False)
     sq_err: float = 0.0
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         self.count = np.zeros(self.n_bins, np.int64)
         self.sum_prob = np.zeros(self.n_bins)
         self.sum_pos = np.zeros(self.n_bins)
 
     def add(self, prob: np.ndarray, target: np.ndarray, where: np.ndarray | None = None) -> None:
+        """Accumulate pixels; ``where`` optionally restricts them to a region."""
         p = prob.ravel().astype(np.float64)
         t = target.ravel().astype(np.float64)
         if where is not None:
@@ -43,23 +44,28 @@ class Reliability:
 
     @property
     def n(self) -> int:
+        """Number of pixels added."""
         return int(self.count.sum())
 
     @property
     def mean_prob(self) -> np.ndarray:
+        """Mean predicted probability per bin (NaN for empty bins)."""
         return np.divide(self.sum_prob, self.count, out=np.full(self.n_bins, np.nan), where=self.count > 0)
 
     @property
     def frequency(self) -> np.ndarray:
+        """Observed liver frequency per bin (NaN for empty bins)."""
         return np.divide(self.sum_pos, self.count, out=np.full(self.n_bins, np.nan), where=self.count > 0)
 
     @property
     def ece(self) -> float:
+        """Expected calibration error."""
         ok = self.count > 0
         return float((self.count[ok] / self.n * np.abs(self.frequency[ok] - self.mean_prob[ok])).sum())
 
     @property
     def brier(self) -> float:
+        """Mean squared error of the probability (Brier score)."""
         return self.sq_err / max(self.n, 1)
 
 
@@ -144,7 +150,11 @@ def bootstrap_ci(x: np.ndarray, n_boot: int = 10000, seed: int = 0, alpha: float
     x = np.asarray(x, float)
     idx = np.random.RandomState(seed).randint(0, len(x), (n_boot, len(x)))
     boots = x[idx].mean(1)
-    return float(x.mean()), float(np.percentile(boots, 100 * alpha / 2)), float(np.percentile(boots, 100 * (1 - alpha / 2)))
+    return (
+        float(x.mean()),
+        float(np.percentile(boots, 100 * alpha / 2)),
+        float(np.percentile(boots, 100 * (1 - alpha / 2))),
+    )
 
 
 def paired_test(a: np.ndarray, b: np.ndarray, n_boot: int = 10000, seed: int = 0) -> dict:
@@ -158,5 +168,12 @@ def paired_test(a: np.ndarray, b: np.ndarray, n_boot: int = 10000, seed: int = 0
         p = float("nan")  # no differences to rank
     else:
         p = float(stats.wilcoxon(b, a).pvalue)
-    return {"mean_diff": diff, "ci_low": lo, "ci_high": hi, "wilcoxon_p": p, "n": int(len(a)),
-            "b_better": int((b > a).sum()), "a_better": int((a > b).sum())}
+    return {
+        "mean_diff": diff,
+        "ci_low": lo,
+        "ci_high": hi,
+        "wilcoxon_p": p,
+        "n": int(len(a)),
+        "b_better": int((b > a).sum()),
+        "a_better": int((a > b).sum()),
+    }

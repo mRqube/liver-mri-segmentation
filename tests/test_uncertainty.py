@@ -59,10 +59,15 @@ def test_gamma_keeps_range():
         assert -1.0001 <= xa.min() and xa.max() <= 1.0001
 
 
-@pytest.mark.parametrize("name,flagged", [
-    ("amos_0544_s040.png", True), ("amos_0556_s038.png", True),  # the two known failure cases
-    ("amos_0517_s075.png", False), ("amos_0591_s044.png", False),
-])
+@pytest.mark.parametrize(
+    "name,flagged",
+    [
+        ("amos_0544_s040.png", True),
+        ("amos_0556_s038.png", True),  # the two known failure cases
+        ("amos_0517_s075.png", False),
+        ("amos_0591_s044.png", False),
+    ],
+)
 def test_uncertainty_flags_on_examples(net, name, flagged):
     img = _img(name)
     codes = [f.code for f in assess(img, tta_predict(net, img))]

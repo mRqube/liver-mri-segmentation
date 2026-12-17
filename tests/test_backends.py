@@ -8,12 +8,12 @@ import numpy as np
 import pytest
 
 pytest.importorskip("fastapi")
-from fastapi.testclient import TestClient  # noqa: E402
+from fastapi.testclient import TestClient
 
-from liverseg import api  # noqa: E402
-from liverseg.backends import ApiBackend, LocalBackend  # noqa: E402
-from liverseg.inference import load_image_bytes  # noqa: E402
-from liverseg.volume import load_volume_bytes  # noqa: E402
+from liverseg import api
+from liverseg.backends import ApiBackend, LocalBackend
+from liverseg.inference import load_image_bytes
+from liverseg.volume import load_volume_bytes
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -42,8 +42,9 @@ def test_volume_same_through_api(backends):
     local, remote = backends
     d = np.zeros((48, 40, 4), np.float32)
     for k in range(4):  # two copies of a real slice, stored in LPS voxel order
-        d[:, :, k] = np.resize(load_image_bytes(open(os.path.join(ROOT, "examples", "amos_0517_s075.png"),
-                                                     "rb").read()), (48, 40))
+        d[:, :, k] = np.resize(
+            load_image_bytes(open(os.path.join(ROOT, "examples", "amos_0517_s075.png"), "rb").read()), (48, 40)
+        )
     data = gzip.compress(nib.Nifti1Image(d, np.diag([-2.0, -2.0, 4.0, 1.0])).to_bytes())
     vol = load_volume_bytes(data)
     a = local.segment_volume(vol, data, "ours", True, True)

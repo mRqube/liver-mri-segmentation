@@ -28,14 +28,15 @@ from liverseg.onnx_backend import (
 )
 
 
-def main():
+def main(argv: list[str] | None = None) -> None:
+    """Command-line entry point."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=ONNX_DIR, help=f"output folder (default: {ONNX_DIR})")
     ap.add_argument("--dynamic-int8", action="store_true", help="also build dynamic INT8 models (slow on CPU)")
     ap.add_argument("--calibration", help=".npz of training-distribution MRI slices to (re)build static INT8")
     ap.add_argument("--key", action="append", help="array(s) in the calibration .npz (default: all)")
     ap.add_argument("--n-calib", type=int, default=64, help="calibration slices (default: 64)")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     rng = np.random.default_rng(0)
     probe = np.stack([preprocess(rng.random((160, 140)).astype(np.float32)) for _ in range(4)])
