@@ -1,0 +1,52 @@
+{
+ "meta": {
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "cores": 2,
+  "python": "3.13.18",
+  "onnxruntime": "1.32.0",
+  "torch": "2.15.0+cu132",
+  "api": {
+   "api_backend": "onnxruntime",
+   "api_segment_ms": 57.93269249988953,
+   "api_segment_tta_ms": 440.9487190000618
+  }
+ },
+ "results": {
+  "pytorch-fp32": {
+   "batch1_ms": 39.1544614999475,
+   "batch16_ms_per_slice": 34.154042812502894,
+   "predict_256px_ms": 39.35989050000899,
+   "tta_256px_ms": 261.74202100014554,
+   "volume_40x256x256_s": 3.009958147000134,
+   "amos_dice": 0.9133756825274416,
+   "size_mb": 19.613589
+  },
+  "onnx-fp32": {
+   "batch1_ms": 49.80491100013751,
+   "batch16_ms_per_slice": 55.83453906250213,
+   "predict_256px_ms": 51.18044750008721,
+   "tta_256px_ms": 433.6823019998519,
+   "volume_40x256x256_s": 4.630383209999991,
+   "amos_dice": 0.913375364807074,
+   "size_mb": 19.62919
+  },
+  "onnx-int8-static": {
+   "batch1_ms": 27.99594099985825,
+   "batch16_ms_per_slice": 33.19824724999876,
+   "predict_256px_ms": 28.922739499876116,
+   "tta_256px_ms": 250.15646000019842,
+   "volume_40x256x256_s": 2.7879541039999367,
+   "amos_dice": 0.9137360393901067,
+   "size_mb": 5.070535
+  },
+  "onnx-int8-dynamic": {
+   "batch1_ms": 245.04083050010195,
+   "batch16_ms_per_slice": 255.8701808125079,
+   "predict_256px_ms": 239.61642450012732,
+   "tta_256px_ms": 2001.1262819998592,
+   "volume_40x256x256_s": 20.64703417999999,
+   "amos_dice": 0.9135787492363043,
+   "size_mb": 4.979644
+  }
+ }
+}
