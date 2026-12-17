@@ -1,0 +1,11 @@
+# FastAPI service with the onnxruntime backend (no PyTorch needed)
+fastapi>=0.110
+uvicorn[standard]
+python-multipart
+onnxruntime>=1.17
+numpy
+opencv-python-headless
+pillow
+pydicom>=2.4
+nibabel>=5
+scipy
