@@ -1,5 +1,16 @@
 .git
 .github
+.venv
+venv
 tests
-__pycache__
 results
+data
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+*.nii
+*.nii.gz
+*.npz
+*.zip
+weights/onnx/*.int8dyn.onnx

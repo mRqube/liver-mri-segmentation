@@ -1,0 +1,33 @@
+# API + UI:  docker compose up --build   ->  UI http://localhost:7860 , API docs http://localhost:8000/docs
+# INT8 (about 1.8x faster, -0.005 Dice on AMOS):  LIVERSEG_PRECISION=int8 docker compose up --build
+services:
+  api:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    image: liverseg-api
+    ports:
+      - "8000:8000"
+    environment:
+      LIVERSEG_PRECISION: ${LIVERSEG_PRECISION:-fp32}
+      LIVERSEG_MAX_IMAGE_MB: "20"
+      LIVERSEG_MAX_VOLUME_MB: "300"
+    read_only: true          # the service writes nothing: uploads stay in memory
+    tmpfs:
+      - /tmp
+    mem_limit: 3g
+    restart: unless-stopped
+
+  ui:
+    build:
+      context: .
+      dockerfile: docker/ui.Dockerfile
+    image: liverseg-ui
+    ports:
+      - "7860:7860"
+    environment:
+      LIVERSEG_API_URL: http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
