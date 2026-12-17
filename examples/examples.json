@@ -1,0 +1,38 @@
+[
+ {
+  "image": "amos_0591_s044.png",
+  "mask": "amos_0591_s044_gt.png",
+  "label": "Baseline fails, ours works",
+  "note": "AMOS_0591, slice 44"
+ },
+ {
+  "image": "amos_0547_s048.png",
+  "mask": "amos_0547_s048_gt.png",
+  "label": "Baseline misses most of the liver",
+  "note": "AMOS_0547, slice 48"
+ },
+ {
+  "image": "amos_0572_s038.png",
+  "mask": "amos_0572_s038_gt.png",
+  "label": "Baseline half right",
+  "note": "AMOS_0572, slice 38"
+ },
+ {
+  "image": "amos_0517_s075.png",
+  "mask": "amos_0517_s075_gt.png",
+  "label": "Both models do well",
+  "note": "AMOS_0517, slice 75"
+ },
+ {
+  "image": "amos_0544_s040.png",
+  "mask": "amos_0544_s040_gt.png",
+  "label": "Failure case: ours struggles",
+  "note": "AMOS_0544, slice 40"
+ },
+ {
+  "image": "amos_0556_s038.png",
+  "mask": "amos_0556_s038_gt.png",
+  "label": "Failure case: baseline better",
+  "note": "AMOS_0556, slice 38"
+ }
+]

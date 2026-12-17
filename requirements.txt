@@ -1,0 +1,6 @@
+torch>=2.1
+numpy
+opencv-python-headless
+pillow
+pydicom
+gradio>=5

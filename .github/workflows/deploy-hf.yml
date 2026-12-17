@@ -1,0 +1,42 @@
+# Pushes the app to a Hugging Face Space after the tests pass on main.
+# Setup (once): in GitHub repo Settings -> Secrets and variables -> Actions, add
+#   secret   HF_TOKEN  = a Hugging Face access token with "write" permission
+#   variable HF_SPACE  = <your-hf-username>/liver-mri-segmentation
+# Without them this workflow skips itself.
+name: deploy to Hugging Face
+
+on:
+  workflow_run:
+    workflows: [tests]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    if: ${{ (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success') && vars.HF_SPACE != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build the Space folder
+        run: |
+          mkdir space
+          cp -r app.py liverseg weights examples docs requirements.txt LICENSE space/
+          cat deploy/hf_space_header.md README.md > space/README.md
+      - name: Upload to the Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_SPACE: ${{ vars.HF_SPACE }}
+        run: |
+          pip install huggingface_hub
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          api.create_repo(os.environ["HF_SPACE"], repo_type="space", space_sdk="gradio", exist_ok=True)
+          api.upload_folder(folder_path="space", repo_id=os.environ["HF_SPACE"], repo_type="space",
+                            commit_message="Deploy from GitHub")
+          PY
