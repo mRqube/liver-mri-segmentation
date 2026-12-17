@@ -1,15 +1,19 @@
 """Loading, preprocessing and prediction for the liver MRI segmenter."""
 from __future__ import annotations
 
+import io
 import os
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 import cv2
 import numpy as np
-import torch
 from PIL import Image
 
-from .model import UNet
+if TYPE_CHECKING:  # torch is only needed for the PyTorch backend; the ONNX service runs without it
+    from .model import UNet
+
+Model = Any  # a torch UNet or an OnnxModel: anything forward_probs() accepts
 
 IMG_SIZE = 128
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -21,7 +25,14 @@ MODELS = {
 
 
 def load_model(name: str = "ours", device: str = "cpu") -> UNet:
-    """Load one of the bundled models by name ("ours" or "baseline")."""
+    """Load one of the bundled PyTorch models by name ("ours" or "baseline").
+
+    For the onnxruntime backend use :func:`liverseg.onnx_backend.load_onnx_model`.
+    """
+    import torch
+
+    from .model import UNet
+
     if name not in MODELS:
         raise ValueError(f"unknown model {name!r}; choose from {list(MODELS)}")
     net = UNet()
@@ -41,12 +52,18 @@ def _is_dicom(path: str) -> bool:
 
 def load_image(path: str) -> np.ndarray:
     """Read PNG / JPG / BMP / TIFF (8- or 16-bit) or DICOM into a float32 2D array."""
-    if _is_dicom(path):
+    with open(path, "rb") as f:
+        return load_image_bytes(f.read())
+
+
+def load_image_bytes(data: bytes) -> np.ndarray:
+    """Like :func:`load_image`, from bytes in memory (nothing is written to disk)."""
+    if len(data) > 132 and data[128:132] == b"DICM":
         import pydicom
 
-        a = pydicom.dcmread(path).pixel_array.astype(np.float32)
+        a = pydicom.dcmread(io.BytesIO(data)).pixel_array.astype(np.float32)
         return a[a.shape[0] // 2] if a.ndim == 3 else a  # multi-frame: middle frame
-    im = Image.open(path)
+    im = Image.open(io.BytesIO(data))
     if im.mode in ("I;16", "I;16B", "I", "F"):
         return np.array(im, dtype=np.float32)
     return np.array(im.convert("L"), dtype=np.float32)
@@ -83,11 +100,25 @@ class Prediction:
         return 100.0 * float(band.sum()) / max(1, int(self.mask.sum()))
 
 
-@torch.no_grad()
-def predict(net: UNet, image: np.ndarray) -> Prediction:
+def forward_probs(net: Model, x: np.ndarray) -> np.ndarray:
+    """Liver probabilities for a batch of preprocessed slices ``x`` (N, 128, 128) -> (N, 128, 128).
+
+    Works with a PyTorch UNet or an :class:`~liverseg.onnx_backend.OnnxModel`; every prediction path in the
+    package goes through here, so both backends share preprocessing and post-processing exactly.
+    """
+    x = np.ascontiguousarray(x, dtype=np.float32)
+    if hasattr(net, "probs"):  # OnnxModel
+        return net.probs(x)
+    import torch
+
+    with torch.no_grad():
+        device = next(net.parameters()).device
+        return torch.sigmoid(net(torch.from_numpy(x)[:, None].to(device)))[:, 0].cpu().numpy()
+
+
+def predict(net: Model, image: np.ndarray) -> Prediction:
     """Segment one 2D slice. Returns the probability map resized back to the input size."""
-    x = torch.from_numpy(preprocess(image))[None, None]
-    p = torch.sigmoid(net(x.to(next(net.parameters()).device)))[0, 0].cpu().numpy()
+    p = forward_probs(net, preprocess(image)[None])[0]
     h, w = image.shape[:2]
     return Prediction(cv2.resize(p, (w, h), interpolation=cv2.INTER_LINEAR))
 

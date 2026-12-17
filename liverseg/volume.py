@@ -14,6 +14,7 @@ exactly the input grid.
 
 from __future__ import annotations
 
+import gzip
 import io
 import os
 import zipfile
@@ -22,12 +23,10 @@ from dataclasses import dataclass, field
 import cv2
 import nibabel as nib
 import numpy as np
-import torch
 from nibabel.orientations import apply_orientation, axcodes2ornt, io_orientation, ornt_transform
 from scipy import ndimage
 
-from .inference import preprocess
-from .model import UNet
+from .inference import Model, forward_probs, preprocess
 
 RAS = axcodes2ornt("RAS")
 FLIP_RATIO = 1.2  # mirrored volume gives >= 20 % more liver than the volume as given -> probably flipped
@@ -118,11 +117,12 @@ def load_nifti(path: str) -> Volume:
     return _make_volume(np.asanyarray(img.dataobj), img.affine, "nifti")
 
 
-def _read_zip(path: str) -> list:
+def _read_zip(src) -> list:
+    """DICOM datasets from a zip given as a path or a file-like object (members are read into memory)."""
     import pydicom
 
     datasets = []
-    with zipfile.ZipFile(path) as z:
+    with zipfile.ZipFile(src) as z:
         infos = [i for i in z.infolist() if not i.is_dir()]
         if len(infos) > MAX_ZIP_FILES or sum(i.file_size for i in infos) > MAX_ZIP_BYTES:
             raise ValueError("zip is too large")
@@ -200,18 +200,37 @@ def load_volume(path: str) -> Volume:
     raise ValueError("unsupported volume format: use .nii, .nii.gz, or a zip/folder of DICOM files")
 
 
+def load_volume_bytes(data: bytes) -> Volume:
+    """Load a volume from bytes in memory: ``.nii``, gzipped ``.nii.gz``, or a ``.zip`` of one DICOM series.
+
+    Nothing is written to disk. Gzip and zip contents are capped at ``MAX_ZIP_BYTES`` when unpacked.
+    """
+    if data[:2] == b"\x1f\x8b":  # gzip: decompress with a cap, so a small "bomb" cannot exhaust memory
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as g:
+            data = g.read(MAX_ZIP_BYTES + 1)
+        if len(data) > MAX_ZIP_BYTES:
+            raise ValueError("volume is too large when decompressed")
+    if len(data) >= 348 and data[344:348] == b"n+1\x00":
+        img = nib.Nifti1Image.from_bytes(data)
+        return _make_volume(np.asanyarray(img.dataobj), img.affine, "nifti")
+    if len(data) >= 540 and data[4:8] == b"n+2\x00":
+        img = nib.Nifti2Image.from_bytes(data)
+        return _make_volume(np.asanyarray(img.dataobj), img.affine, "nifti")
+    if zipfile.is_zipfile(io.BytesIO(data)):
+        arr, affine = dicom_series_to_array(_read_zip(io.BytesIO(data)))
+        return _make_volume(arr, affine, "dicom")
+    raise ValueError("unsupported volume format: use a single-file .nii / .nii.gz, or a zip of DICOM files")
+
+
 # ----------------------------------------------------------------------------- segmentation
 
 
-@torch.no_grad()
-def predict_slices(net: UNet, slices: np.ndarray, batch_size: int = 16) -> np.ndarray:
+def predict_slices(net: Model, slices: np.ndarray, batch_size: int = 16) -> np.ndarray:
     """Liver probability for each 2D slice of ``slices`` (Z, H, W), identical to calling ``predict`` per slice."""
     z, h, w = slices.shape
-    device = next(net.parameters()).device
     out = np.empty((z, h, w), np.float32)
     for s in range(0, z, batch_size):
-        x = torch.from_numpy(np.stack([preprocess(sl) for sl in slices[s : s + batch_size]]))[:, None]
-        p = torch.sigmoid(net(x.to(device)))[:, 0].cpu().numpy()
+        p = forward_probs(net, np.stack([preprocess(sl) for sl in slices[s : s + batch_size]]))
         for k, pk in enumerate(p):
             out[s + k] = cv2.resize(pk, (w, h), interpolation=cv2.INTER_LINEAR)
     return out
@@ -232,7 +251,7 @@ def postprocess(mask: np.ndarray) -> np.ndarray:
     return out
 
 
-def orientation_check(net: UNet, display: np.ndarray, prob: np.ndarray, batch_size: int = 16) -> float:
+def orientation_check(net: Model, display: np.ndarray, prob: np.ndarray, batch_size: int = 16) -> float:
     """Ratio of liver found in the left-right mirrored volume to liver found in the volume as given.
 
     A model trained on radiological orientation finds far less liver in a flipped scan, so a ratio above
@@ -243,7 +262,7 @@ def orientation_check(net: UNet, display: np.ndarray, prob: np.ndarray, batch_si
     return float((mirrored > 0.5).sum()) / max(float((prob > 0.5).sum()), 1.0)
 
 
-def segment_volume(net: UNet, vol: Volume, batch_size: int = 16, clean: bool = True,
+def segment_volume(net: Model, vol: Volume, batch_size: int = 16, clean: bool = True,
                    uncertainty: bool = False, check_orientation: bool = True) -> VolumeResult:
     """Segment every axial slice, clean the mask in 3D and measure the liver volume.
 
@@ -282,12 +301,21 @@ def mask_volume_ml(mask: np.ndarray, spacing: tuple[float, float, float]) -> flo
     return float(mask.sum()) * float(np.prod(spacing)) / 1000.0
 
 
-def save_mask_nifti(mask: np.ndarray, vol: Volume, path: str) -> str:
-    """Write a display-layout mask back on the input's voxel grid and affine (uint8, 1 = liver)."""
-    data = from_display(mask.astype(np.uint8), vol.affine)
-    img = nib.Nifti1Image(data, vol.affine)
-    img.header.set_data_dtype(np.uint8)
+def to_nifti(array: np.ndarray, vol: Volume, dtype=np.uint8) -> nib.Nifti1Image:
+    """A display-layout array put back on the input's voxel grid and affine."""
+    img = nib.Nifti1Image(from_display(array.astype(dtype), vol.affine), vol.affine)
+    img.header.set_data_dtype(dtype)
     img.set_qform(vol.affine, code=1)
     img.set_sform(vol.affine, code=1)
-    nib.save(img, path)
+    return img
+
+
+def save_mask_nifti(mask: np.ndarray, vol: Volume, path: str) -> str:
+    """Write a display-layout mask back on the input's voxel grid and affine (uint8, 1 = liver)."""
+    nib.save(to_nifti(mask, vol), path)
     return path
+
+
+def nifti_gz_bytes(array: np.ndarray, vol: Volume, dtype=np.uint8) -> bytes:
+    """Like :func:`save_mask_nifti`, as gzipped NIfTI bytes in memory."""
+    return gzip.compress(to_nifti(array, vol, dtype).to_bytes(), compresslevel=6)

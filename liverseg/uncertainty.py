@@ -15,10 +15,8 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
-import torch
 
-from .inference import IMG_SIZE, preprocess
-from .model import UNet
+from .inference import IMG_SIZE, Model, forward_probs, preprocess
 
 # (gamma, zoom, noise std). The first entry must be the identity.
 TTA_TRANSFORMS: tuple[tuple[float, float, float], ...] = (
@@ -86,10 +84,8 @@ def _unwarp(p: np.ndarray, m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return back, valid.astype(np.float32)
 
 
-@torch.no_grad()
-def tta_batch(net: UNet, images: list[np.ndarray], transforms=TTA_TRANSFORMS) -> list[TTAResult]:
+def tta_batch(net: Model, images: list[np.ndarray], transforms=TTA_TRANSFORMS) -> list[TTAResult]:
     """TTA for several 2D slices at once (one forward pass per slice-chunk)."""
-    device = next(net.parameters()).device
     t = len(transforms)
     xs, ms = [], []
     for i, img in enumerate(images):
@@ -98,11 +94,8 @@ def tta_batch(net: UNet, images: list[np.ndarray], transforms=TTA_TRANSFORMS) ->
             xa, m = _augment(x, g, z, n, seed=1000 * i + j)
             xs.append(xa)
             ms.append(m)
-    probs = []
-    batch = torch.from_numpy(np.stack(xs))[:, None]
-    for s in range(0, len(xs), 64):
-        probs.append(torch.sigmoid(net(batch[s : s + 64].to(device)))[:, 0].cpu().numpy())
-    probs = np.concatenate(probs)
+    batch = np.stack(xs)
+    probs = np.concatenate([forward_probs(net, batch[s : s + 64]) for s in range(0, len(xs), 64)])
 
     out = []
     for i, img in enumerate(images):
@@ -120,6 +113,6 @@ def tta_batch(net: UNet, images: list[np.ndarray], transforms=TTA_TRANSFORMS) ->
     return out
 
 
-def tta_predict(net: UNet, image: np.ndarray, transforms=TTA_TRANSFORMS) -> TTAResult:
+def tta_predict(net: Model, image: np.ndarray, transforms=TTA_TRANSFORMS) -> TTAResult:
     """TTA for one 2D slice. ``result.prob`` equals ``predict(net, image).prob``."""
     return tta_batch(net, [image], transforms)[0]
