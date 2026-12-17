@@ -81,3 +81,13 @@ def coronal_overlay(volume, mask, row: int, spacing, axial_index: int | None = N
         y = min(max(y, 0), out.shape[0] - 1)
         out[y, ::2] = 255
     return out
+
+
+def uncertainty_overlay(image, std, size: int = 448, vmax: float = 0.35) -> np.ndarray:
+    """Heatmap of the TTA standard deviation (dark = stable, bright = unstable) blended over the image."""
+    big = _upscale(to_rgb(image), size)
+    H, W = big.shape[:2]
+    s = np.clip(cv2.resize(std.astype(np.float32), (W, H), interpolation=cv2.INTER_LINEAR) / vmax, 0, 1)
+    heat = cv2.applyColorMap((s * 255).astype(np.uint8), cv2.COLORMAP_VIRIDIS)[..., ::-1].astype(np.float32)
+    a = np.clip(s * 1.5, 0, 0.85)[..., None]
+    return (big * (1 - a) + heat * a).clip(0, 255).astype(np.uint8)

@@ -1,5 +1,6 @@
 """Gradio web app: segment the liver on a 2D MRI slice or a whole 3D volume (NIfTI or DICOM series)."""
 import hashlib
+import html
 import json
 import os
 import tempfile
@@ -9,8 +10,17 @@ import numpy as np
 import torch
 from PIL import Image
 
-from liverseg.inference import dice, load_image, load_model, predict
-from liverseg.visualize import AMBER, TEAL, confidence_overlay, coronal_overlay, mask_overlay
+from liverseg.inference import _is_dicom, dice, load_image, load_model, predict
+from liverseg.quality import assess
+from liverseg.uncertainty import tta_predict
+from liverseg.visualize import (
+    AMBER,
+    TEAL,
+    confidence_overlay,
+    coronal_overlay,
+    mask_overlay,
+    uncertainty_overlay,
+)
 from liverseg.volume import load_volume, save_mask_nifti, segment_volume
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -19,6 +29,7 @@ torch.set_num_threads(max(1, os.cpu_count() or 1))
 
 NETS = {name: load_model(name) for name in ("ours", "baseline")}
 EXAMPLES = json.load(open(os.path.join(EX_DIR, "examples.json")))
+MAX_SLICES = 400
 
 
 def _hash(gray: np.ndarray) -> str:
@@ -31,6 +42,37 @@ for ex in EXAMPLES:
     img = np.array(Image.open(os.path.join(EX_DIR, ex["image"])).convert("L"))
     gt = np.array(Image.open(os.path.join(EX_DIR, ex["mask"])).convert("L")) > 127
     GROUND_TRUTH[_hash(img)] = (gt, ex)
+
+_STYLE = {
+    "error": ("#fdecea", "#b3261e", "⛔"),
+    "warning": ("#fff4e0", "#8a5300", "⚠️"),
+    "ok": ("#e8f5ee", "#1e6b45", "✅"),
+}
+
+
+def flags_html(flags, ok_text="No quality issues detected.") -> str:
+    """Coloured banners: red for input errors, amber for warnings, green if there is nothing to report."""
+    if not flags:
+        items = [("ok", ok_text)]
+    else:
+        items = [(f.level, ("Input looks out of range: " if f.level == "error" else "") + f.message) for f in flags]
+    out = []
+    for level, text in items:
+        bg, fg, icon = _STYLE[level]
+        out.append(f'<div style="background:{bg};color:{fg};padding:8px 12px;border-radius:6px;margin:4px 0;'
+                   f'font-size:0.95em">{icon} {html.escape(text)}</div>')
+    return "".join(out)
+
+
+def _rgb(path):
+    """The upload's colour channels, if it has any (for the colour-photo check)."""
+    if _is_dicom(path):
+        return None
+    try:
+        im = Image.open(path)
+        return np.array(im.convert("RGB")) if im.mode in ("RGB", "RGBA", "P", "CMYK") else None
+    except OSError:
+        return None
 
 
 def run(path, compare):
@@ -46,9 +88,12 @@ def run(path, compare):
         if hit and hit[0].shape == image.shape:
             gt, ex = hit
 
-    ours = predict(NETS["ours"], image)
+    tta = tta_predict(NETS["ours"], image)
+    flags = assess(image, tta, _rgb(path))
+    ours = predict(NETS["ours"], image)  # identical to tta.prob; kept for the summary properties
     lines = [f"**Ours:** liver covers **{ours.area_percent:.1f}%** of the slice · mean confidence inside the mask "
-             f"**{ours.mean_confidence:.2f}** · uncertain band **{ours.uncertain_percent:.1f}%** of the mask"]
+             f"**{ours.mean_confidence:.2f}** · TTA-unstable region **{100 * tta.uncertain_fraction():.0f}%** "
+             "of the liver"]
     base_img = None
     if compare:
         base = predict(NETS["baseline"], image)
@@ -59,17 +104,12 @@ def run(path, compare):
         if compare:
             txt += f" · baseline {dice(base.mask, gt):.3f}"
         lines.append(txt + ". The dashed white line is the ground truth.")
-    elif not ours.mask.any():
-        lines.append("No liver found. Check that this is an axial abdominal MRI slice at liver level, "
-                     "with the patient's right on the image's left.")
     return (mask_overlay(image, ours.prob, TEAL, gt), confidence_overlay(image, ours.prob),
-            gr.update(value=base_img, visible=compare), "\n\n".join(lines))
+            uncertainty_overlay(image, tta.std), gr.update(value=base_img, visible=compare),
+            flags_html(flags), "\n\n".join(lines))
 
 
-MAX_SLICES = 400
-
-
-def run_volume(path, model_name, clean):
+def run_volume(path, model_name, clean, uncertainty):
     if not path:
         raise gr.Error("Upload a NIfTI file (.nii / .nii.gz) or a zip of one DICOM series.")
     try:
@@ -78,7 +118,7 @@ def run_volume(path, model_name, clean):
         raise gr.Error(f"Could not read the volume: {e}") from e
     if vol.display.shape[0] > MAX_SLICES:
         raise gr.Error(f"The volume has {vol.display.shape[0]} axial slices; the demo accepts up to {MAX_SLICES}.")
-    res = segment_volume(NETS[model_name], vol, clean=clean)
+    res = segment_volume(NETS[model_name], vol, clean=clean, uncertainty=uncertainty)
 
     out_dir = tempfile.mkdtemp(prefix="liverseg_")  # Gradio serves this file for download; nothing is kept
     mask_path = save_mask_nifti(res.mask, vol, os.path.join(out_dir, f"liver_mask_{model_name}.nii.gz"))
@@ -94,24 +134,49 @@ def run_volume(path, model_name, clean):
         k, row = z // 2, h // 2
         lines = ["### No liver found",
                  "Check that this is an axial abdominal MRI (T2-weighted works best) that covers the liver."]
+    if uncertainty and res.slices_with_liver:
+        n = len(res.slice_flags)
+        lines.append(f"**{n}** of {len(res.slices_with_liver)} liver slices flagged as uncertain"
+                     + (f": {', '.join(map(str, sorted(res.slice_flags)))}." if n else "."))
     sz, sy, sx = vol.spacing
     lines.append(f"Voxel spacing {sx:.2f} × {sy:.2f} × {sz:.2f} mm · stored orientation {''.join(vol.axcodes)} "
                  f"({vol.source.upper()}) · model: {model_name}" + (" · largest component + hole filling" if clean else ""))
     if sz > 5:
         lines.append(f"*Slices are {sz:.1f} mm apart, so the volume is a coarse estimate.*")
+
+    banners = []
+    if res.possibly_flipped:
+        banners.append(_banner("warning", f"The scan may be flipped left-right: the model finds "
+                               f"{res.mirror_ratio:.1f}× more liver in the mirrored scan. Check the orientation; "
+                               "the volume below is probably wrong."))
     state = {"vol": vol, "res": res}
     return (state, gr.update(maximum=z - 1, value=k), gr.update(maximum=h - 1, value=row),
-            *_views(state, k, row), mask_path, "\n\n".join(lines))
+            *_views(state, k, row), mask_path, "".join(banners), "\n\n".join(lines))
+
+
+def _banner(level, text):
+    bg, fg, icon = _STYLE[level]
+    return (f'<div style="background:{bg};color:{fg};padding:8px 12px;border-radius:6px;margin:4px 0">'
+            f"{icon} {html.escape(text)}</div>")
 
 
 def _views(state, k, row):
     if not state:
-        return None, None
+        return None, None, None, ""
     vol, res = state["vol"], state["res"]
     k, row = int(k), int(row)
     axial = mask_overlay(vol.display[k], res.prob[k], TEAL, mask=res.mask[k])
     coronal = coronal_overlay(vol.display, res.mask, row, vol.spacing, axial_index=k)
-    return axial, coronal
+    unc = uncertainty_overlay(vol.display[k], np.sqrt(res.var[k])) if res.var is not None else None
+    if res.var is None:
+        note = ""
+    elif k in res.slice_flags:
+        note = flags_html(res.slice_flags[k])
+    elif k in res.slices_with_liver:
+        note = flags_html([], f"Slice {k}: no quality issues detected.")
+    else:
+        note = ""
+    return axial, coronal, unc, note
 
 
 INTRO = """
@@ -126,15 +191,19 @@ from **AMOS22**, hospitals the model never saw in training.
 
 HELP = """
 **Teal**: our prediction · **Confidence map**: yellow = sure it is liver, light-blue line = uncertain band (0.2–0.8) ·
-**Amber**: baseline, the same U-Net trained without synthetic MRI and GIN. The model expects axial T2 slices at liver
-level in radiological orientation; other sequences or CT are out of scope.
+**Uncertainty (TTA)**: how much the probability changes under small intensity and scale perturbations
+(bright = unstable) · **Amber**: baseline, the same U-Net trained without synthetic MRI and GIN.
+Quality checks: a red banner means the input does not look like an MRI slice; an amber banner means the
+prediction may be unreliable. The model expects axial T2 slices at liver level in radiological orientation;
+other sequences or CT are out of scope, and the checks cannot always tell them apart.
 """
 
 VOLUME_HELP = """
 Upload a **NIfTI** file (`.nii`, `.nii.gz`) or a **zip of one DICOM series**. The scan is reoriented to radiological
 view, each axial slice is segmented, and the result is cleaned in 3D (largest connected component, holes filled).
-The liver volume is the voxel count times the voxel size. Use the sliders to move through the scan; the white line on
-the coronal view marks the axial slice shown. Uploads are processed in memory and not stored.
+The liver volume is the voxel count times the voxel size. A mirrored pass checks for left-right flipped scans; the
+optional uncertainty pass (test-time augmentation) flags unstable slices. Use the sliders to move through the scan;
+the white line on the coronal view marks the axial slice shown. Uploads are processed in memory and not stored.
 """
 
 with gr.Blocks(title="Liver MRI segmentation") as demo:
@@ -151,10 +220,13 @@ with gr.Blocks(title="Liver MRI segmentation") as demo:
                                 example_labels=[e["label"] for e in EXAMPLES], inputs=[inp, compare],
                                 label="AMOS examples (unseen hospitals)")
                 with gr.Column(scale=2):
+                    qc = gr.HTML()
                     with gr.Row():
                         out_ours = gr.Image(label="Ours: predicted liver")
-                        out_conf = gr.Image(label="Ours: confidence map")
                         out_base = gr.Image(label="Baseline: predicted liver")
+                    with gr.Row():
+                        out_conf = gr.Image(label="Ours: confidence map")
+                        out_unc = gr.Image(label="Ours: uncertainty (TTA)")
                     info = gr.Markdown()
             gr.Markdown(HELP)
         with gr.Tab("3D volume"):
@@ -165,23 +237,29 @@ with gr.Blocks(title="Liver MRI segmentation") as demo:
                                    file_types=[".nii", ".gz", ".zip"])
                     vmodel = gr.Radio(["ours", "baseline"], value="ours", label="Model")
                     vclean = gr.Checkbox(value=True, label="3D clean-up (largest component, fill holes)")
+                    vunc = gr.Checkbox(value=True, label="Uncertainty + per-slice quality flags (TTA, slower)")
                     vbtn = gr.Button("Segment volume", variant="primary")
+                    vqc = gr.HTML()
                     vinfo = gr.Markdown()
                     vfile = gr.File(label="Liver mask (NIfTI, same grid as the input)")
                 with gr.Column(scale=2):
                     with gr.Row():
                         vax = gr.Image(label="Axial")
                         vcor = gr.Image(label="Coronal")
+                        vun = gr.Image(label="Axial uncertainty (TTA)")
                     kslider = gr.Slider(0, 1, value=0, step=1, label="Axial slice (inferior → superior)")
+                    vslice = gr.HTML()
                     rslider = gr.Slider(0, 1, value=0, step=1, label="Coronal plane (anterior → posterior)")
             gr.Markdown(VOLUME_HELP)
 
-    outputs = [out_ours, out_conf, out_base, info]
+    outputs = [out_ours, out_conf, out_unc, out_base, qc, info]
     btn.click(run, [inp, compare], outputs)
-    inp.change(lambda p, c: run(p, c) if p else (None, None, gr.update(), ""), [inp, compare], outputs)
-    vbtn.click(run_volume, [vinp, vmodel, vclean], [vstate, kslider, rslider, vax, vcor, vfile, vinfo])
-    kslider.change(_views, [vstate, kslider, rslider], [vax, vcor], show_progress="hidden")
-    rslider.change(_views, [vstate, kslider, rslider], [vax, vcor], show_progress="hidden")
+    inp.change(lambda p, c: run(p, c) if p else (None, None, None, gr.update(), "", ""), [inp, compare], outputs)
+    view_out = [vax, vcor, vun, vslice]
+    vbtn.click(run_volume, [vinp, vmodel, vclean, vunc],
+               [vstate, kslider, rslider, *view_out, vfile, vqc, vinfo])
+    kslider.change(_views, [vstate, kslider, rslider], view_out, show_progress="hidden")
+    rslider.change(_views, [vstate, kslider, rslider], view_out, show_progress="hidden")
 
 if __name__ == "__main__":
     demo.launch()
