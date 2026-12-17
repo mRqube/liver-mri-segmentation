@@ -4,6 +4,21 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [semantic versioning](https://semver.org/).
 Model weights are unchanged in every release: the published numbers stay reproducible with `scripts/benchmark.py --check`.
 
+## [1.1.0] - 2026-12-18
+
+### Added
+
+- **In-browser live demo** (`web/`): a static Hugging Face Space that runs the fp32 ONNX model in the visitor's browser
+  with ONNX Runtime Web. JavaScript port of preprocessing, 8-pass TTA (with the Python package's exact noise field) and
+  quality flags, checked against the Python package (`web/tools/`): the six examples give identical Dice and flags.
+  Images never leave the device.
+- `deploy/build_space.sh` builds the static site; the deploy workflow now publishes a static Space.
+
+### Changed
+
+- Hugging Face now requires a paid plan for Gradio Spaces on CPU, so the hosted demo moved from the Gradio app to the
+  static page. The Gradio app (3D volumes, DICOM, API backend) is unchanged and runs locally or with docker-compose.
+
 ## [1.0.0] - 2026-12-17
 
 ### Added
@@ -43,5 +58,6 @@ Model weights are unchanged in every release: the published numbers stay reprodu
 - Initial demo: 2D U-Net liver segmenter for single MRI slices, Gradio app with confidence map and baseline comparison,
   command-line prediction, Dice regression tests on six AMOS examples, CI, Hugging Face deployment workflow, Docker.
 
+[1.1.0]: https://github.com/mRqube/liver-mri-segmentation/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/mRqube/liver-mri-segmentation/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/mRqube/liver-mri-segmentation/releases/tag/v0.1.0

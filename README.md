@@ -11,7 +11,7 @@
 
 This web app and toolkit segments the **liver on abdominal MRI**. Its 2D U-Net was trained mostly on **CT**, with only **30 labelled MRI patients** and synthetic MRI made by a diffusion model. Upload a single slice to get the liver mask, a confidence map and a side-by-side comparison with a baseline model, or upload a whole **3D scan (NIfTI or DICOM series)** to get a 3D liver mask and the **liver volume in mL**.
 
-**Live demo:** https://huggingface.co/spaces/mRqube/liver-mri-segmentation
+**Live demo:** https://huggingface.co/spaces/mRqube/liver-mri-segmentation — runs **in your browser** (ONNX Runtime Web): no server, and images never leave your device. The full Gradio app below (3D volumes, DICOM, API) runs locally or with docker-compose.
 
 ![App screenshot](docs/app_screenshot.png)
 
@@ -301,6 +301,8 @@ docs/                     ARCHITECTURE.md, benchmark and latency results, figure
 Dockerfile                single container (Gradio + PyTorch), as on Hugging Face
 docker/                   api.Dockerfile (onnxruntime, no torch), ui.Dockerfile (calls the API)
 docker-compose.yml        API + UI
+web/                      in-browser demo (ONNX Runtime Web) for the static Hugging Face Space
+deploy/                   Space header and build script
 pyproject.toml            package metadata, pytest, coverage and mypy settings
 ruff.toml, .pre-commit-config.yaml   lint / format rules and commit hooks
 MODEL_CARD.md             intended use, data, metrics, failure modes, licences
@@ -321,9 +323,17 @@ CI runs lint, mypy and the tests on Python 3.10 and 3.12; the coverage badge is 
 
 The tests check that each bundled example keeps its Dice within ±0.01, so a change that breaks preprocessing is caught immediately. The 3D tests round-trip volumes through six voxel orientations, stack a shuffled synthetic DICOM series, and check the volume of a sphere against 4/3·π·r³ (within 1 %).
 
+## Live demo: in-browser on a free static Space
+
+Hugging Face now requires a paid plan for Gradio and Docker Spaces on CPU, while static Spaces stay free. The live demo is therefore a static page ([`web/`](web/README.md)) that runs the same fp32 ONNX model in the visitor's browser with ONNX Runtime Web (WebAssembly):
+
+- a JavaScript port of the preprocessing, the 8-pass test-time augmentation (including the exact noise field the Python package draws) and the quality flags;
+- checked against the Python package: preprocessing matches to 6 × 10⁻⁸, probabilities to 10⁻³, and the six AMOS examples give the same Dice and flags, also in headless Chrome;
+- 2D slices (PNG / JPG), our model and the baseline, confidence and uncertainty maps; about 2 s for the 8-pass prediction on a 2-core machine. The INT8 model is not used in the browser because onnxruntime-web executes the quantised graph differently from the evaluated one.
+
 ## Deploying to Hugging Face Spaces
 
-Every push to `main` that passes the tests is deployed automatically by `.github/workflows/deploy-hf.yml`. Set it up once:
+Every push to `main` that passes the tests is deployed automatically by `.github/workflows/deploy-hf.yml`, which exports the fp32 ONNX models and builds the static site with `deploy/build_space.sh`. Set it up once:
 
 1. Create a Hugging Face **access token** with write permission.
 2. In this GitHub repository, open **Settings → Secrets and variables → Actions**:
@@ -331,11 +341,11 @@ Every push to `main` that passes the tests is deployed automatically by `.github
    - add the variable `HF_SPACE` (`mRqube/liver-mri-segmentation`).
 3. Push, or run the workflow by hand from the **Actions** tab.
 
-The workflow creates the Space if it doesn't exist. It runs free on CPU basic hardware.
+The workflow creates the static Space if it doesn't exist; static Spaces are free.
 
 ## Tech stack
 
-PyTorch · ONNX · onnxruntime (INT8) · FastAPI · Pydantic · OpenCV · NumPy · SciPy · nibabel · pydicom · Gradio · pytest · ruff · mypy · pre-commit · GitHub Actions · Docker · Hugging Face Spaces
+PyTorch · ONNX · onnxruntime (INT8) · ONNX Runtime Web · FastAPI · Pydantic · OpenCV · NumPy · SciPy · nibabel · pydicom · Gradio · pytest · ruff · mypy · pre-commit · GitHub Actions · Docker · Hugging Face Spaces
 
 ## Data and licences
 

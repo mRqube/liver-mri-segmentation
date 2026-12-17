@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "liverseg"
-version = "1.0.0"
+version = "1.1.0"
 description = "Liver segmentation on abdominal MRI with a 2D U-Net trained mostly on CT (research software, not a medical device)"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -9,7 +9,7 @@
 | | |
 |---|---|
 | Developer | Md Rageb Rownok (Daffodil International University, Bangladesh). Builds on undergraduate thesis research done with Amirul Islam. |
-| Version | 1.0.0 |
+| Version | 1.1.0 (weights unchanged since 1.0.0) |
 | Type | 2D semantic segmentation (liver vs. background), one axial slice at a time |
 | Architecture | U-Net, 5 levels, channels (32, 64, 128, 256, 256), GroupNorm(8), SiLU, bilinear upsampling; 4.9 M parameters; 1 input channel, 1 logit output |
 | Input | One slice, bilinear resize to 128 × 128, per-slice min-max scaling to [−1, 1] |
