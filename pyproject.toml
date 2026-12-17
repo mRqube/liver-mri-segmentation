@@ -1,3 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "liverseg"
+version = "1.0.0"
+description = "Liver segmentation on abdominal MRI with a 2D U-Net trained mostly on CT (research software, not a medical device)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT (code); model weights CC BY-NC-SA 4.0" }
+authors = [{ name = "Md Rageb Rownok" }]
+dependencies = ["numpy", "opencv-python-headless", "pillow", "pydicom>=2.4", "nibabel>=5", "scipy"]
+
+[project.optional-dependencies]
+torch = ["torch>=2.1"]
+api = ["fastapi>=0.110", "uvicorn[standard]", "python-multipart", "onnxruntime>=1.17"]
+ui = ["gradio>=5", "httpx"]
+
+[project.urls]
+Repository = "https://github.com/mRqube/liver-mri-segmentation"
+Demo = "https://huggingface.co/spaces/mRqube/liver-mri-segmentation"
+
+[tool.setuptools]
+packages = ["liverseg"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 filterwarnings = [
@@ -6,3 +32,22 @@ filterwarnings = [
     "ignore:The feature will be removed:DeprecationWarning",
     "ignore:Converting a tensor to a Python boolean:torch.jit.TracerWarning",
 ]
+
+[tool.mypy]
+python_version = "3.10"
+files = ["liverseg", "app.py"]
+ignore_missing_imports = true
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+
+[tool.coverage.run]
+source = ["liverseg", "scripts", "app"]
+branch = false
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true
+skip_covered = false
+exclude_also = ["if __name__ == .__main__.:", "if TYPE_CHECKING:"]
